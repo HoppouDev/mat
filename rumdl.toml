@@ -1,0 +1,18 @@
+[global]
+exclude = ["vendor"]
+respect-gitignore = true
+flavor = "gfm"
+
+[MD013]
+line-length = 0
+reflow = true
+reflow-mode = "sentence-per-line"
+
+[MD036]
+enabled = false
+
+[MD041]
+enabled = false
+
+[MD033]
+enabled = false
