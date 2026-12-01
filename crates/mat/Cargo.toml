@@ -6,3 +6,10 @@ rust-version.workspace = true
 license-file.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+clap.workspace = true
+nix.workspace = true
+procfs.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
