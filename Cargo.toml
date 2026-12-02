@@ -14,6 +14,5 @@ clap = { version = "4.6.10", features = ["color", "derive"] }
 mat = { path = "crates/mat" }
 nix = { version = "0.32.0", features = ["process", "uio"] }
 procfs = { version = "0.18.0", default-features = false }
-tokio = { version = "1.54.1", features = ["full"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"

@@ -15,6 +15,5 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 mat.workspace = true
-tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
