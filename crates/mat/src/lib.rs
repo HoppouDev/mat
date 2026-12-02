@@ -1,15 +1,16 @@
 //! mat: read another process's memory without attaching (no ptrace stop).
 //!
-//! Read-only by design: memory is read with `process_vm_readv` and region info comes from
-//! `/proc/<pid>/maps`. Nothing here writes to, stops, or traces the target.
+//! Memory is read with `process_vm_readv`, written with `process_vm_writev` (`write_mem`,
+//! `write_f32`), and region info comes from `/proc/<pid>/maps`. Nothing here stops, signals, or
+//! traces the target, and writes only go to memory the target already has mapped writable.
 
 use std::fs::File;
-use std::io::{IoSliceMut, Read, Seek, SeekFrom, Write};
+use std::io::{IoSlice, IoSliceMut, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 use anyhow::Context;
 use nix::errno::Errno;
-use nix::sys::uio::{RemoteIoVec, process_vm_readv};
+use nix::sys::uio::{RemoteIoVec, process_vm_readv, process_vm_writev};
 use nix::unistd::Pid;
 use procfs::process::{MMPermissions, MMapPath, MemoryMap, Process};
 
@@ -65,6 +66,61 @@ pub fn read_mem(pid: i32, addr: usize, len: usize) -> nix::Result<Vec<u8>> {
     )?;
     buf.truncate(n); // short read if the range crosses into unmapped memory
     Ok(buf)
+}
+
+/// Writes `data` at `addr` in `pid` with `process_vm_writev`.
+///
+/// The whole range must already be mapped writable in the target (checked against
+/// `/proc/<pid>/maps` first), so a bad address fails before any byte changes instead of
+/// leaving a half-written value. The target is not stopped or notified.
+pub fn write_mem(pid: i32, addr: usize, data: &[u8]) -> anyhow::Result<()> {
+    let end = addr
+        .checked_add(data.len())
+        .context("address range overflows")?;
+    let maps = Process::new(pid)?
+        .maps()
+        .context("reading /proc/<pid>/maps")?;
+    let mut covered = addr;
+    for m in maps.iter() {
+        let (start, stop) = (m.address.0 as usize, m.address.1 as usize);
+        if start <= covered && covered < stop {
+            anyhow::ensure!(
+                m.perms.contains(MMPermissions::WRITE),
+                "{start:#x}-{stop:#x} is not writable ({:?})",
+                m.perms
+            );
+            covered = stop;
+        }
+        if covered >= end {
+            break;
+        }
+    }
+    anyhow::ensure!(
+        covered >= end || data.is_empty(),
+        "{covered:#x} is not mapped (writing {} bytes at {addr:#x})",
+        data.len()
+    );
+    let n = process_vm_writev(
+        Pid::from_raw(pid),
+        &[IoSlice::new(data)],
+        &[RemoteIoVec {
+            base: addr,
+            len: data.len(),
+        }],
+    )
+    .with_context(|| format!("writing {} bytes at {addr:#x}", data.len()))?;
+    // only possible if the target unmapped memory between the check and the write
+    anyhow::ensure!(
+        n == data.len(),
+        "short write at {addr:#x}: {n} of {} bytes written",
+        data.len()
+    );
+    Ok(())
+}
+
+/// Writes one f32 at `addr` (native byte order, like `read_f32`).
+pub fn write_f32(pid: i32, addr: usize, value: f32) -> anyhow::Result<()> {
+    write_mem(pid, addr, &value.to_ne_bytes())
 }
 
 /// Reads [start, end) in CHUNK-sized pieces, calling `f(addr, bytes)` for each; returns bytes read.
@@ -517,6 +573,38 @@ mod tests {
             "{addr:#x} after {} was labelled",
             md_path.display()
         );
+    }
+
+    #[test]
+    fn write_f32_changes_the_value_in_place() {
+        let pid = std::process::id() as i32;
+        let pos = Box::new([-12161.199f32, 512.5, 64.0]);
+        let addr = pos.as_ptr() as usize;
+        write_f32(pid, addr + 4, 1000.25).unwrap();
+        let after: [f32; 3] = unsafe { std::ptr::read_volatile(&*pos) };
+        assert_eq!(after, [-12161.199, 1000.25, 64.0]); // only y changed
+        assert_eq!(read_f32(pid, addr + 4).unwrap(), Some(1000.25));
+    }
+
+    #[test]
+    fn write_refuses_read_only_and_unmapped_memory_without_partial_writes() {
+        use nix::sys::mman::{MapFlags, ProtFlags, mmap_anonymous, mprotect, munmap};
+        use std::num::NonZeroUsize;
+        let pid = std::process::id() as i32;
+        let two = NonZeroUsize::new(8192).unwrap();
+        let flags = MapFlags::MAP_PRIVATE;
+        let rw = ProtFlags::PROT_READ | ProtFlags::PROT_WRITE;
+        let p = unsafe { mmap_anonymous(None, two, rw, flags).unwrap() };
+        let base = p.as_ptr() as usize;
+        // second page read-only: a write spanning both pages must not touch the first page
+        unsafe { mprotect(p.byte_add(4096), 4096, ProtFlags::PROT_READ).unwrap() };
+        let err = write_mem(pid, base + 4094, &[1, 2, 3, 4]).unwrap_err();
+        assert!(err.to_string().contains("not writable"), "{err}");
+        assert_eq!(read_mem(pid, base + 4094, 2).unwrap(), [0, 0]);
+
+        unsafe { munmap(p, 8192).unwrap() };
+        let err = write_mem(pid, base, &[1]).unwrap_err();
+        assert!(err.to_string().contains("not mapped"), "{err}");
     }
 
     #[test]
