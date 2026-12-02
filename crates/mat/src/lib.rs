@@ -246,6 +246,7 @@ fn for_each_readable(
 }
 
 pub fn scan(pid: i32, min: f32, max: f32) -> anyhow::Result<Vec<Cand>> {
+    anyhow::ensure!(min <= max, "empty range [{min}, {max}]"); // also rejects NaN
     let mut hits = Vec::new();
     // regions are page-aligned and CHUNK is a multiple of 8, so no value straddles two chunks
     for_each_readable(pid, |base, buf| {
@@ -408,6 +409,9 @@ pub fn resolve_chain(pid: i32, start: usize, offsets: &[usize]) -> anyhow::Resul
 
 /// Keeps candidates that are still readable and match `cond`, updated to their current value.
 pub fn filter(pid: i32, cands: Vec<Cand>, cond: Cond) -> anyhow::Result<Vec<Cand>> {
+    if let Cond::Range { min, max } = cond {
+        anyhow::ensure!(min <= max, "empty range [{min}, {max}]"); // also rejects NaN
+    }
     let mut kept = Vec::new();
     for (addr, old) in cands {
         // fatal errors abort before the caller overwrites the candidates file
@@ -469,6 +473,19 @@ mod tests {
         assert!(hits.iter().any(|&(a, _)| a == addr));
 
         unsafe { std::ptr::write_volatile(&mut *v, 5000.5) };
+        assert!(scan(pid, 2.0, 1.0).is_err());
+        assert!(
+            filter(
+                pid,
+                vec![],
+                Cond::Range {
+                    min: f32::NAN,
+                    max: 1.0
+                }
+            )
+            .is_err()
+        );
+
         let kept = filter(pid, hits, Cond::Increased).unwrap();
         assert!(kept.contains(&(addr, 5000.5)));
         let kept = filter(
