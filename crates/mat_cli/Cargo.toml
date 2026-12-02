@@ -1,0 +1,20 @@
+[package]
+name = "mat_cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+
+# keep the binary named `mat` so existing commands and setcap'd installs keep working
+[[bin]]
+doc = false  # the library is also `mat`; documenting both would collide
+name = "mat"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+mat.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
