@@ -174,14 +174,18 @@ fn floats(buf: &[u8]) -> String {
 }
 
 /// Candidates file: one `<hex addr> <f32>` line per candidate.
+/// Written to `<path>.tmp` and renamed over, so a failed write keeps the old candidates.
 fn save_cands(path: &PathBuf, cands: &[Cand]) -> anyhow::Result<()> {
+    let mut tmp = path.clone().into_os_string();
+    tmp.push(".tmp");
     let mut out = std::io::BufWriter::new(
-        File::create(path).with_context(|| format!("creating {}", path.display()))?,
+        File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?,
     );
     for (addr, v) in cands {
         writeln!(out, "{addr:#x} {v}")?; // f32 Display round-trips exactly
     }
     out.flush()?;
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
     if cands.len() <= 20 {
         for (addr, v) in cands {
             println!("{addr:#014x} {v}");
