@@ -25,72 +25,18 @@ If a task cannot be done within them, stop and say so instead of working around 
 
 If you are unsure whether a change violates a rule, treat it as a violation.
 
-## What this project is
+## Layout
 
 `mat` is a Linux tool that inspects another process's memory without attaching to it.
-It is a Cargo workspace with two crates:
+It is a Cargo workspace with two crates, each with its own notes:
 
-- `crates/mat`: the library.
-  All memory reading, writing, scanning, filtering, module and pointer-chain logic lives here, as plain functions on plain values (no clap, no file formats, no printing).
-  Writing is library-only (see rule 1).
-  The hard rules above apply to it most directly.
-- `crates/mat_cli`: a thin wrapper that builds the `mat` binary.
-  It only parses arguments (clap), parses `module+0xoff` and `0x…` numbers, reads and writes the candidates file, and formats output; anything that touches the target process goes through the library.
-
-| Subcommand                   | What it does                                                         |
-| ---------------------------- | -------------------------------------------------------------------- |
-| `mat maps <pid>`             | List the readable regions from `/proc/<pid>/maps`                    |
-| `mat read <pid> <addr> <len>`| Hex-dump `len` bytes at `addr` (decimal or `0x…`)                     |
-| `mat dump <pid> [-o file]`   | Write every readable region to one file (default `dump.bin`)          |
-| `mat offset <file> <offset>` | Translate a byte offset in a dump file to the process address        |
-| `mat scan <pid> <min> <max>` | Save every 4-byte-aligned f32 in `[min, max]` as candidates (`-c`, default `cands.txt`) |
-| `mat filter <pid> <cond>`    | Re-read candidates, keep those matching `range <min> <max>`, `changed`, `unchanged`, `increased` or `decreased` |
-| `mat watch <pid> <addr>`     | Print `-n` f32s at `addr` whenever they change |
-| `mat refs <pid> <addr>` | List pointers into `[addr - max-offset, addr]` (`--max-offset`, default `0x1000`); ones inside a module print as `module+offset` and sort first |
-| `mat chain <pid> <start> [offsets…]` | Start at `module+0xoff` or an address; for each offset read the pointer there and add the offset; print `-n` f32s at the result |
-
-### Candidates file
-
-`scan` and `filter` share a text file with one `<hex addr> <f32 value>` line per candidate; `filter` rewrites it with each value updated, so `increased`/`decreased` compare against the previous step.
-A permission error or exited process aborts `scan`/`filter` before the file is written, so a failed step never wipes the candidates.
-Addresses that became unreadable (freed memory) are dropped silently.
-
-### Modules and pointer chains
-
-Only mapped files that start with an ELF or PE header count as modules; data files such as fonts or Wine memfds do not.
-A module's range starts at its first mapping in `/proc/<pid>/maps`.
-For PE images (Windows DLLs under Wine/Proton) the end is base + `SizeOfImage` from the in-memory PE header, because Wine maps most sections as anonymous memory.
-For 64-bit ELF the end is the highest `p_vaddr + p_memsz` of its `PT_LOAD` segments, which covers `.bss`; 32-bit ELF keeps its file-backed span.
-Neighbouring anonymous mappings are never counted as part of a module, since they may be heap.
-Chain offsets are applied Cheat Engine style: `chain pid m.dll+0x10 0x8 0x48` means `[[m.dll+0x10] + 0x8] + 0x48`.
-
-### Dump format
-
-A dump is a sequence of records, one per readable region, with no file header:
-
-```text
-start: u64 LE | len: u64 LE | len bytes of memory
-```
-
-`len` is the number of bytes actually read, which can be less than the region size if the region is only partly readable.
-Regions that cannot be read at all (`[vvar]`, guard pages) are skipped and logged as warnings.
-File offsets in a hex editor are not process addresses; use `mat offset` to convert them.
-
-### Permissions
-
-The kernel checks `process_vm_readv` like a ptrace attach, so with `kernel.yama.ptrace_scope=1` reading a non-child process needs root or `CAP_SYS_PTRACE`.
-That is a permission check only; it does not make ptrace use acceptable (see rule 2).
-Do not change `ptrace_scope` or grant capabilities yourself; tell the user what is needed.
+- [`crates/mat`](crates/mat/AGENTS.md): the library; all process reading and writing.
+- [`crates/mat_cli`](crates/mat_cli/AGENTS.md): the read-only `mat` binary; arguments, the candidates file, output.
 
 ## Working on the code
 
-- Toolchain is pinned to Rust 1.100.0 (`rust-toolchain.toml`), edition 2024.
-- Dependencies are declared in the root `Cargo.toml` under `[workspace.dependencies]` and referenced with `.workspace = true`.
-- New process-reading logic goes in `crates/mat`; new argument or output handling goes in `crates/mat_cli`.
-- CLI parsing uses `clap` derive (in `mat_cli` only); logging uses `tracing`.
-- Build and test: `cargo build`, `cargo test`.
-  The library tests read the test process's own memory, which needs no extra permissions.
-  Rebuilding replaces `target/debug/mat` and drops any `setcap` capability on it.
-- Format with `cargo fmt`.
-  Markdown is linted by `rumdl` (one sentence per line).
+- Rust 1.100.0 (`rust-toolchain.toml`), edition 2024.
+- Dependencies go in the root `Cargo.toml` under `[workspace.dependencies]` and are referenced with `.workspace = true`.
+- `cargo build`, `cargo test`, `cargo fmt`.
+- Markdown is linted by `rumdl` (one sentence per line).
 - Commits follow Conventional Commits (checked by `cog verify`).
