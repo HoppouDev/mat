@@ -7,6 +7,7 @@ license-file.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+bytemuck.workspace = true
 nix.workspace = true
 procfs.workspace = true
 tracing.workspace = true

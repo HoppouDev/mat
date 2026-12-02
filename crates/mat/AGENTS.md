@@ -6,7 +6,14 @@ The [hard rules](../../AGENTS.md#hard-rules) apply here most directly: this crat
 
 All memory reading, writing, scanning, filtering, module and pointer-chain logic lives here, as plain functions on plain values.
 No clap, no file formats other than the dump, no printing; log with `tracing`.
-Writing happens only in `write_mem` and `write_f32`, which check `/proc/<pid>/maps` so that the whole range is already mapped writable before calling `process_vm_writev`.
+Writing happens only in `write_mem`, `write_f32` and `write_struct`, all of which go through `write_mem`; it checks `/proc/<pid>/maps` so that the whole range is already mapped writable before calling `process_vm_writev`.
+
+## Typed reads and writes
+
+`read_struct::<T>` and `write_struct` handle any `bytemuck` plain-data type: integers, floats, arrays of them, and `#[repr(C)]` structs with `#[derive(Pod, Zeroable)]`.
+The derive rejects padding and fields that are not valid for every byte pattern, which is what makes reading arbitrary target bytes into `T` sound; do not bypass it with `unsafe impl Pod`.
+`mat` re-exports `bytemuck`, so users can derive with `#[bytemuck(crate = "mat::bytemuck")]` instead of adding their own dependency.
+Reads need not be aligned and fail unless all `size_of::<T>()` bytes are readable.
 
 ## Errors
 
