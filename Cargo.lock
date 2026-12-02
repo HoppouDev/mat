@@ -194,9 +194,18 @@ name = "mat"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "clap",
  "nix",
  "procfs",
+ "tracing",
+]
+
+[[package]]
+name = "mat_cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "mat",
  "tokio",
  "tracing",
  "tracing-subscriber",
