@@ -1,7 +1,7 @@
 //! mat: read another process's memory without attaching (no ptrace stop).
 //!
 //! Memory is read with `process_vm_readv`, written with `process_vm_writev` (`write_mem`,
-//! `write_f32`), and region info comes from `/proc/<pid>/maps`. Nothing here stops, signals, or
+//! `write_f32`, `write_struct`), and region info comes from `/proc/<pid>/maps`. Nothing here stops, signals, or
 //! traces the target, and writes only go to memory the target already has mapped writable.
 
 use std::fs::File;
@@ -13,6 +13,10 @@ use nix::errno::Errno;
 use nix::sys::uio::{RemoteIoVec, process_vm_readv, process_vm_writev};
 use nix::unistd::Pid;
 use procfs::process::{MMPermissions, MMapPath, MemoryMap, Process};
+
+/// Re-exported so users can derive `Pod`/`Zeroable` for `read_struct`/`write_struct` without
+/// their own dependency: add `#[bytemuck(crate = "mat::bytemuck")]` next to the derive.
+pub use bytemuck;
 
 /// Bytes read per process_vm_readv call while dumping, so huge regions don't need a huge buffer.
 const CHUNK: usize = 1 << 20;
@@ -121,7 +125,28 @@ pub fn write_mem(pid: i32, addr: usize, data: &[u8]) -> anyhow::Result<()> {
 
 /// Writes one f32 at `addr` (native byte order, like `read_f32`).
 pub fn write_f32(pid: i32, addr: usize, value: f32) -> anyhow::Result<()> {
-    write_mem(pid, addr, &value.to_ne_bytes())
+    write_struct(pid, addr, &value)
+}
+
+/// Reads a `T` at `addr`: any integer or float, an array of them, or a `#[repr(C)]` struct with
+/// `#[derive(Pod, Zeroable)]` (the derive rejects padding and fields not valid for every byte
+/// pattern). Errors if fewer than `size_of::<T>()` bytes are readable. `addr` need not be aligned.
+pub fn read_struct<T: bytemuck::AnyBitPattern>(pid: i32, addr: usize) -> anyhow::Result<T> {
+    let len = size_of::<T>();
+    let buf =
+        read_mem(pid, addr, len).with_context(|| format!("reading {len} bytes at {addr:#x}"))?;
+    anyhow::ensure!(
+        buf.len() == len,
+        "{addr:#x}: only {} of {len} bytes readable",
+        buf.len()
+    );
+    Ok(bytemuck::pod_read_unaligned(&buf))
+}
+
+/// Writes `value`'s bytes at `addr` through `write_mem` (same checks: the whole range must
+/// already be mapped writable). `T` is any type `read_struct` accepts.
+pub fn write_struct<T: bytemuck::NoUninit>(pid: i32, addr: usize, value: &T) -> anyhow::Result<()> {
+    write_mem(pid, addr, bytemuck::bytes_of(value))
 }
 
 /// Reads [start, end) in CHUNK-sized pieces, calling `f(addr, bytes)` for each; returns bytes read.
@@ -393,12 +418,7 @@ pub fn find_module<'a>(mods: &'a [Module], name: &str) -> anyhow::Result<&'a Mod
 }
 
 pub fn read_ptr(pid: i32, addr: usize) -> anyhow::Result<usize> {
-    let buf = read_mem(pid, addr, 8).with_context(|| format!("reading pointer at {addr:#x}"))?;
-    let bytes = buf
-        .try_into()
-        .ok()
-        .with_context(|| format!("{addr:#x} is not readable"))?;
-    Ok(usize::from_ne_bytes(bytes))
+    read_struct(pid, addr).with_context(|| format!("reading pointer at {addr:#x}"))
 }
 
 /// Starting at `start`, for each offset reads the pointer at the current address and adds the
@@ -631,6 +651,54 @@ mod tests {
             "{addr:#x} after {} was labelled",
             md_path.display()
         );
+    }
+
+    // what a user would write, with `mat::bytemuck` in place of `crate::bytemuck`
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+    #[bytemuck(crate = "crate::bytemuck")]
+    struct Player {
+        pos: [f32; 3],
+        health: i32,
+        id: u64,
+    }
+
+    #[test]
+    fn read_and_write_structs_and_plain_types() {
+        let pid = std::process::id() as i32;
+        let p = Box::new(Player {
+            pos: [1454.416, -18.48, -12735.97],
+            health: 100,
+            id: 7,
+        });
+        let addr = &*p as *const Player as usize;
+        assert_eq!(read_struct::<Player>(pid, addr).unwrap(), *p);
+
+        let new = Player {
+            pos: [1.0, 2.0, 3.0],
+            health: -5,
+            id: u64::MAX,
+        };
+        write_struct(pid, addr, &new).unwrap();
+        assert_eq!(unsafe { std::ptr::read_volatile(&*p) }, new);
+
+        // unaligned: a Player one byte into a byte buffer
+        let buf = Box::new([0u8; 32]);
+        let at = buf.as_ptr() as usize + 1;
+        write_struct(pid, at, &new).unwrap();
+        assert_eq!(read_struct::<Player>(pid, at).unwrap(), new);
+
+        // other plain types share the same two functions
+        write_struct(pid, at, &-12345i16).unwrap();
+        assert_eq!(read_struct::<i16>(pid, at).unwrap(), -12345);
+        write_struct(pid, at, &0xdead_beef_cafe_f00du64).unwrap();
+        assert_eq!(read_struct::<u64>(pid, at).unwrap(), 0xdead_beef_cafe_f00d);
+        write_struct(pid, at, &std::f64::consts::PI).unwrap();
+        assert_eq!(read_struct::<f64>(pid, at).unwrap(), std::f64::consts::PI);
+        write_struct(pid, at, b"mat!").unwrap();
+        assert_eq!(&read_struct::<[u8; 4]>(pid, at).unwrap(), b"mat!");
+
+        assert!(read_struct::<Player>(pid, 0x10).is_err());
     }
 
     #[test]
