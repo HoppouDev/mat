@@ -413,12 +413,35 @@ pub fn filter(pid: i32, cands: Vec<Cand>, cond: Cond) -> anyhow::Result<Vec<Cand
         anyhow::ensure!(min <= max, "empty range [{min}, {max}]"); // also rejects NaN
     }
     let mut kept = Vec::new();
-    for (addr, old) in cands {
-        // fatal errors abort before the caller overwrites the candidates file
-        let new = read_f32(pid, addr).with_context(|| format!("reading process {pid}"))?;
-        if let Some(new) = new.filter(|&new| cond.matches(old, new)) {
-            kept.push((addr, new));
+    let mut rest = &cands[..];
+    while !rest.is_empty() {
+        // one syscall per batch (IOV_MAX remote iovecs); the kernel stops at the first unreadable one
+        let batch = &rest[..rest.len().min(1024)];
+        let remote: Vec<_> = batch
+            .iter()
+            .map(|&(base, _)| RemoteIoVec { base, len: 4 })
+            .collect();
+        let mut buf = vec![0u8; batch.len() * 4];
+        let n = match process_vm_readv(
+            Pid::from_raw(pid),
+            &mut [IoSliceMut::new(&mut buf)],
+            &remote,
+        ) {
+            Ok(n) => n,
+            // fatal errors abort before the caller overwrites the candidates file
+            Err(e) if is_fatal(e) => {
+                return Err(e).with_context(|| format!("reading process {pid}"));
+            }
+            Err(_) => 0, // the first candidate is unreadable
+        };
+        let ok = n / 4;
+        for (&(addr, old), b) in batch[..ok].iter().zip(buf.chunks_exact(4)) {
+            let new = f32::from_ne_bytes(b.try_into().unwrap());
+            if cond.matches(old, new) {
+                kept.push((addr, new));
+            }
         }
+        rest = &rest[(ok + 1).min(batch.len())..]; // skip the unreadable one, if any
     }
     Ok(kept)
 }
@@ -473,6 +496,10 @@ mod tests {
         assert!(hits.iter().any(|&(a, _)| a == addr));
 
         unsafe { std::ptr::write_volatile(&mut *v, 5000.5) };
+        // unreadable candidates (first and mid-batch) are dropped, the rest still read
+        let mixed = vec![(0x10, 0.0), (addr, 0.0), (0x20, 0.0), (addr, 0.0)];
+        let both = filter(pid, mixed, Cond::Changed).unwrap();
+        assert_eq!(both, vec![(addr, 5000.5); 2]);
         assert!(scan(pid, 2.0, 1.0).is_err());
         assert!(
             filter(
