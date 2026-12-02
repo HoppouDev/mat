@@ -132,8 +132,10 @@ fn parse_start(mods: &[Module], start: &str) -> anyhow::Result<usize> {
     // rsplit: module names can contain '+' (libstdc++.so.6)
     Ok(match start.rsplit_once('+') {
         Some((name, off)) => {
-            mat::find_module(mods, name)?.base
-                + parse_num(off).with_context(|| format!("bad offset {off}"))?
+            let off = parse_num(off).with_context(|| format!("bad offset {off}"))?;
+            let base = mat::find_module(mods, name)?.base;
+            base.checked_add(off)
+                .with_context(|| format!("{base:#x} + {off:#x} overflows"))?
         }
         None => parse_num(start).with_context(|| format!("bad address {start}"))?,
     })
@@ -333,6 +335,7 @@ mod tests {
             end: 0x9000,
         }];
         assert_eq!(parse_start(&cpp, "libstdc++.so.6+0x40").unwrap(), 0x1040);
+        assert!(parse_start(&cpp, &format!("libstdc++.so.6+{:#x}", usize::MAX)).is_err());
         assert_eq!(
             module_label(&mods, 0x1040).as_deref(),
             Some("client.dll+0x40")
