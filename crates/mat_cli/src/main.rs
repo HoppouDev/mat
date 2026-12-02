@@ -207,7 +207,7 @@ fn load_cands(path: &PathBuf) -> anyhow::Result<Vec<Cand>> {
         .with_context(|| format!("parsing {}", path.display()))
 }
 
-async fn watch(pid: i32, addr: usize, count: usize, interval_ms: u64) -> anyhow::Result<()> {
+fn watch(pid: i32, addr: usize, count: usize, interval_ms: u64) -> anyhow::Result<()> {
     let mut last = Vec::new();
     loop {
         let buf = mat::read_mem(pid, addr, count * 4)?;
@@ -223,12 +223,11 @@ async fn watch(pid: i32, addr: usize, count: usize, interval_ms: u64) -> anyhow:
             println!("{}", floats(&buf));
             last = buf;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(interval_ms)).await;
+        std::thread::sleep(std::time::Duration::from_millis(interval_ms));
     }
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().compact().without_time().init();
 
     match Cli::parse().cmd {
@@ -268,7 +267,7 @@ async fn main() -> anyhow::Result<()> {
             addr,
             count,
             interval_ms,
-        } => watch(pid, addr, count, interval_ms).await?,
+        } => watch(pid, addr, count, interval_ms)?,
         Cmd::Refs {
             pid,
             addr,
