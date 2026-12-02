@@ -47,11 +47,15 @@ impl Cond {
 /// A candidate address and the f32 it held at the last scan/filter.
 pub type Cand = (usize, f32);
 
+fn maps(pid: i32) -> anyhow::Result<Vec<MemoryMap>> {
+    let maps = Process::new(pid)
+        .and_then(|p| p.maps())
+        .with_context(|| format!("reading /proc/{pid}/maps"))?;
+    Ok(maps.0)
+}
+
 pub fn readable_maps(pid: i32) -> anyhow::Result<Vec<MemoryMap>> {
-    let maps = Process::new(pid)?
-        .maps()
-        .context("reading /proc/<pid>/maps")?;
-    Ok(maps
+    Ok(maps(pid)?
         .into_iter()
         .filter(|m| m.perms.contains(MMPermissions::READ))
         .collect())
@@ -77,11 +81,8 @@ pub fn write_mem(pid: i32, addr: usize, data: &[u8]) -> anyhow::Result<()> {
     let end = addr
         .checked_add(data.len())
         .context("address range overflows")?;
-    let maps = Process::new(pid)?
-        .maps()
-        .context("reading /proc/<pid>/maps")?;
     let mut covered = addr;
-    for m in maps.iter() {
+    for m in maps(pid)? {
         let (start, stop) = (m.address.0 as usize, m.address.1 as usize);
         if start <= covered && covered < stop {
             anyhow::ensure!(
@@ -325,11 +326,8 @@ fn elf_image_end(pid: i32, base: usize) -> Option<usize> {
 }
 
 pub fn modules(pid: i32) -> anyhow::Result<Vec<Module>> {
-    let maps = Process::new(pid)?
-        .maps()
-        .context("reading /proc/<pid>/maps")?;
     let mut mods: Vec<Module> = Vec::new();
-    for m in maps {
+    for m in maps(pid)? {
         let (start, end) = (m.address.0 as usize, m.address.1 as usize);
         if let MMapPath::Path(path) = m.pathname {
             match mods.iter_mut().find(|md| md.path == path) {
