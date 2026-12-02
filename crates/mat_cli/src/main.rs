@@ -129,7 +129,8 @@ fn parse_num(s: &str) -> Result<usize, std::num::ParseIntError> {
 
 /// `module+0xoff` (resolved against the target's loaded modules) or a plain address.
 fn parse_start(mods: &[Module], start: &str) -> anyhow::Result<usize> {
-    Ok(match start.split_once('+') {
+    // rsplit: module names can contain '+' (libstdc++.so.6)
+    Ok(match start.rsplit_once('+') {
         Some((name, off)) => {
             mat::find_module(mods, name)?.base
                 + parse_num(off).with_context(|| format!("bad offset {off}"))?
@@ -326,6 +327,12 @@ mod tests {
         assert_eq!(parse_start(&mods, "CLIENT.dll+0x40").unwrap(), 0x1040);
         assert_eq!(parse_start(&mods, "0x5000").unwrap(), 0x5000);
         assert!(parse_start(&mods, "engine.dll+0x40").is_err());
+        let cpp = [Module {
+            path: "/usr/lib/libstdc++.so.6".into(),
+            base: 0x1000,
+            end: 0x9000,
+        }];
+        assert_eq!(parse_start(&cpp, "libstdc++.so.6+0x40").unwrap(), 0x1040);
         assert_eq!(
             module_label(&mods, 0x1040).as_deref(),
             Some("client.dll+0x40")
