@@ -196,13 +196,19 @@ pub fn offset_to_addr(dump: &mut (impl Read + Seek), offset: u64) -> anyhow::Res
         }
         let start = u64::from_le_bytes(header[..8].try_into().unwrap());
         let len = u64::from_le_bytes(header[8..].try_into().unwrap());
-        if offset < pos + 16 {
+        let body = pos + 16; // pos is a seekable offset, far below u64::MAX
+        let next = body
+            .checked_add(len)
+            .context("not a mat dump: record length overflows")?;
+        if offset < body {
             anyhow::bail!("offset {offset:#x} is inside the header of region {start:#x}");
         }
-        if offset < pos + 16 + len {
-            return Ok(start + (offset - pos - 16));
+        if offset < next {
+            return start
+                .checked_add(offset - body)
+                .context("not a mat dump: address overflows");
         }
-        pos += 16 + len;
+        pos = next;
     }
 }
 
@@ -401,7 +407,10 @@ pub fn resolve_chain(pid: i32, start: usize, offsets: &[usize]) -> anyhow::Resul
     let mut addr = start;
     let mut path = vec![addr];
     for &off in offsets {
-        addr = read_ptr(pid, addr)? + off;
+        let ptr = read_ptr(pid, addr)?;
+        addr = ptr
+            .checked_add(off)
+            .with_context(|| format!("pointer {ptr:#x} + {off:#x} overflows"))?;
         path.push(addr);
     }
     Ok(path)
