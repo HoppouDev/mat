@@ -137,7 +137,7 @@ fn read_region(
         let len = CHUNK.min(end - addr);
         let buf = match read_mem(pid, addr, len) {
             Ok(buf) => buf,
-            Err(e) if addr == start => return Err(e.into()),
+            Err(e) if addr == start || is_fatal(e) => return Err(e.into()),
             Err(_) => break,
         };
         f(addr, &buf)?;
@@ -172,11 +172,12 @@ pub fn dump(pid: i32, out: &mut File) -> anyhow::Result<usize> {
                 }
                 total += n;
             }
-            Err(e) => {
+            Err(e) if region_unreadable(&e) => {
                 // e.g. [vvar] and guard pages refuse reads; skip them rather than abort the dump
                 tracing::warn!("{start:#x}-{end:#x} {:?}: {e}", m.pathname);
                 out.seek(SeekFrom::Start(header))?; // drop the header; the next record overwrites it
             }
+            Err(e) => return Err(e.context(format!("dumping process {pid}"))),
         }
     }
     let end = out.stream_position()?;
@@ -211,6 +212,12 @@ fn is_fatal(e: Errno) -> bool {
     matches!(e, Errno::EPERM | Errno::ESRCH)
 }
 
+/// Whether a `read_region` error only means that region is unreadable, so it can be skipped;
+/// fatal errors and errors from the callback (e.g. writing the dump) are not.
+fn region_unreadable(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Errno>().is_some_and(|&e| !is_fatal(e))
+}
+
 /// `Ok(None)` if `addr` is no longer readable; `Err` only for fatal errors.
 pub fn read_f32(pid: i32, addr: usize) -> nix::Result<Option<f32>> {
     match read_mem(pid, addr, 4) {
@@ -229,7 +236,7 @@ fn for_each_readable(
     for m in readable_maps(pid)? {
         let (start, end) = (m.address.0 as usize, m.address.1 as usize);
         if let Err(e) = read_region(pid, start, end, &mut f) {
-            if e.downcast_ref::<Errno>().is_some_and(|&e| is_fatal(e)) {
+            if !region_unreadable(&e) {
                 return Err(e.context(format!("reading process {pid}")));
             }
             tracing::debug!("{start:#x}-{end:#x} {:?}: {e}", m.pathname);
