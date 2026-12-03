@@ -8,9 +8,17 @@ license-file.workspace = true
 [dependencies]
 anyhow.workspace = true
 bytemuck.workspace = true
-nix.workspace = true
-procfs.workspace = true
 tracing.workspace = true
 
-[dev-dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
+nix.workspace = true
+procfs.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 nix = { workspace = true, features = ["mman"] }
+
+[target."cfg(windows)".dependencies]
+windows-sys.workspace = true
+
+[target."cfg(windows)".dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_Security"] }  # CreateFileMappingW in tests

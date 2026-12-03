@@ -203,6 +203,7 @@ dependencies = [
  "nix",
  "procfs",
  "tracing",
+ "windows-sys",
 ]
 
 [[package]]

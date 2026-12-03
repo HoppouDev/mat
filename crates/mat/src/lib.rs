@@ -1,24 +1,29 @@
-//! mat: read another process's memory without attaching (no ptrace stop).
+//! mat: read another process's memory without attaching (no ptrace stop, no debugger).
 //!
-//! Memory is read with `process_vm_readv`, written with `process_vm_writev` (`write_mem`,
-//! `write_f32`, `write_struct`), and region info comes from `/proc/<pid>/maps`. Nothing here stops, signals, or
-//! traces the target, and writes only go to memory the target already has mapped writable.
+//! On Linux memory is read with `process_vm_readv`, written with `process_vm_writev`, and region
+//! info comes from `/proc/<pid>/maps`; on Windows the same roles go to `ReadProcessMemory`,
+//! `WriteProcessMemory` and `VirtualQueryEx`. Writes happen only in `write_mem`, `write_f32` and
+//! `write_struct`. Nothing here stops, signals, or traces the target, and writes only go to memory
+//! the target already has mapped writable.
 
 use std::fs::File;
-use std::io::{IoSlice, IoSliceMut, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 use anyhow::Context;
-use nix::errno::Errno;
-use nix::sys::uio::{RemoteIoVec, process_vm_readv, process_vm_writev};
-use nix::unistd::Pid;
-use procfs::process::{MMPermissions, MMapPath, MemoryMap, Process};
+
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod sys;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod sys;
 
 /// Re-exported so users can derive `Pod`/`Zeroable` for `read_struct`/`write_struct` without
 /// their own dependency: add `#[bytemuck(crate = "mat::bytemuck")]` next to the derive.
 pub use bytemuck;
 
-/// Bytes read per process_vm_readv call while dumping, so huge regions don't need a huge buffer.
+/// Bytes read per read call while dumping, so huge regions don't need a huge buffer.
 const CHUNK: usize = 1 << 20;
 
 /// A condition `filter` checks against each candidate's old and new value.
@@ -51,49 +56,48 @@ impl Cond {
 /// A candidate address and the f32 it held at the last scan/filter.
 pub type Cand = (usize, f32);
 
-fn maps(pid: i32) -> anyhow::Result<Vec<MemoryMap>> {
-    let maps = Process::new(pid)
-        .and_then(|p| p.maps())
-        .with_context(|| format!("reading /proc/{pid}/maps"))?;
-    Ok(maps.0)
+/// One mapped region of the target: `/proc/<pid>/maps` on Linux, a committed `VirtualQueryEx`
+/// region on Windows (guard pages count as neither readable nor writable).
+pub struct Region {
+    pub start: usize,
+    pub end: usize,
+    pub readable: bool,
+    pub writable: bool,
+    /// The mapped file, if any; only these can be modules.
+    pub path: Option<PathBuf>,
+    /// For display: the path, or a kind such as `Heap`/`Stack` on Linux.
+    pub name: String,
 }
 
-pub fn readable_maps(pid: i32) -> anyhow::Result<Vec<MemoryMap>> {
-    Ok(maps(pid)?
+pub fn readable_maps(pid: i32) -> anyhow::Result<Vec<Region>> {
+    Ok(sys::regions(pid)?
         .into_iter()
-        .filter(|m| m.perms.contains(MMPermissions::READ))
+        .filter(|r| r.readable)
         .collect())
 }
 
-pub fn read_mem(pid: i32, addr: usize, len: usize) -> nix::Result<Vec<u8>> {
+pub fn read_mem(pid: i32, addr: usize, len: usize) -> io::Result<Vec<u8>> {
     let mut buf = vec![0u8; len];
-    let n = process_vm_readv(
-        Pid::from_raw(pid),
-        &mut [IoSliceMut::new(&mut buf)],
-        &[RemoteIoVec { base: addr, len }],
-    )?;
+    let n = sys::read(pid, addr, &mut buf)?;
     buf.truncate(n); // short read if the range crosses into unmapped memory
     Ok(buf)
 }
 
-/// Writes `data` at `addr` in `pid` with `process_vm_writev`.
+/// Writes `data` at `addr` in `pid` (`process_vm_writev` on Linux, `WriteProcessMemory` on Windows).
 ///
 /// The whole range must already be mapped writable in the target (checked against
-/// `/proc/<pid>/maps` first), so a bad address fails before any byte changes instead of
-/// leaving a half-written value. The target is not stopped or notified.
+/// `/proc/<pid>/maps` or `VirtualQueryEx` first), so a bad address fails before any byte changes
+/// instead of leaving a half-written value, and no page protection is ever changed. The target is
+/// not stopped or notified.
 pub fn write_mem(pid: i32, addr: usize, data: &[u8]) -> anyhow::Result<()> {
     let end = addr
         .checked_add(data.len())
         .context("address range overflows")?;
     let mut covered = addr;
-    for m in maps(pid)? {
-        let (start, stop) = (m.address.0 as usize, m.address.1 as usize);
+    for r in sys::regions(pid)? {
+        let (start, stop) = (r.start, r.end);
         if start <= covered && covered < stop {
-            anyhow::ensure!(
-                m.perms.contains(MMPermissions::WRITE),
-                "{start:#x}-{stop:#x} is not writable ({:?})",
-                m.perms
-            );
+            anyhow::ensure!(r.writable, "{start:#x}-{stop:#x} is not writable");
             covered = stop;
         }
         if covered >= end {
@@ -105,15 +109,8 @@ pub fn write_mem(pid: i32, addr: usize, data: &[u8]) -> anyhow::Result<()> {
         "{covered:#x} is not mapped (writing {} bytes at {addr:#x})",
         data.len()
     );
-    let n = process_vm_writev(
-        Pid::from_raw(pid),
-        &[IoSlice::new(data)],
-        &[RemoteIoVec {
-            base: addr,
-            len: data.len(),
-        }],
-    )
-    .with_context(|| format!("writing {} bytes at {addr:#x}", data.len()))?;
+    let n = sys::write(pid, addr, data)
+        .with_context(|| format!("writing {} bytes at {addr:#x}", data.len()))?;
     // only possible if the target unmapped memory between the check and the write
     anyhow::ensure!(
         n == data.len(),
@@ -162,7 +159,7 @@ fn read_region(
         let len = CHUNK.min(end - addr);
         let buf = match read_mem(pid, addr, len) {
             Ok(buf) => buf,
-            Err(e) if addr == start || is_fatal(e) => return Err(e.into()),
+            Err(e) if addr == start || sys::is_fatal(&e) => return Err(ReadFailed(e).into()),
             Err(_) => break,
         };
         f(addr, &buf)?;
@@ -179,7 +176,7 @@ fn read_region(
 pub fn dump(pid: i32, out: &mut File) -> anyhow::Result<usize> {
     let mut total = 0;
     for m in readable_maps(pid)? {
-        let (start, end) = (m.address.0 as usize, m.address.1 as usize);
+        let (start, end) = (m.start, m.end);
         let header = out.stream_position()?;
         out.write_all(&(start as u64).to_le_bytes())?;
         out.write_all(&0u64.to_le_bytes())?; // len, patched once we know how much was readable
@@ -190,8 +187,8 @@ pub fn dump(pid: i32, out: &mut File) -> anyhow::Result<usize> {
                 out.seek(SeekFrom::End(0))?;
                 if n < end - start {
                     tracing::warn!(
-                        "{start:#x}-{end:#x} {:?}: short read, {n} of {} bytes",
-                        m.pathname,
+                        "{start:#x}-{end:#x} {}: short read, {n} of {} bytes",
+                        m.name,
                         end - start
                     );
                 }
@@ -199,7 +196,7 @@ pub fn dump(pid: i32, out: &mut File) -> anyhow::Result<usize> {
             }
             Err(e) if region_unreadable(&e) => {
                 // e.g. [vvar] and guard pages refuse reads; skip them rather than abort the dump
-                tracing::warn!("{start:#x}-{end:#x} {:?}: {e}", m.pathname);
+                tracing::warn!("{start:#x}-{end:#x} {}: {e}", m.name);
                 out.seek(SeekFrom::Start(header))?; // drop the header; the next record overwrites it
             }
             Err(e) => return Err(e.context(format!("dumping process {pid}"))),
@@ -237,23 +234,32 @@ pub fn offset_to_addr(dump: &mut (impl Read + Seek), offset: u64) -> anyhow::Res
     }
 }
 
-/// Errors that mean the whole process can't be read (no permission, or it exited),
-/// as opposed to one unmapped address.
-fn is_fatal(e: Errno) -> bool {
-    matches!(e, Errno::EPERM | Errno::ESRCH)
+/// Whether a `read_region` error only means that region is unreadable, so it can be skipped;
+/// fatal errors (no permission, process gone) and errors from the callback (e.g. writing the
+/// dump) are not.
+fn region_unreadable(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<ReadFailed>()
+        .is_some_and(|e| !sys::is_fatal(&e.0))
 }
 
-/// Whether a `read_region` error only means that region is unreadable, so it can be skipped;
-/// fatal errors and errors from the callback (e.g. writing the dump) are not.
-fn region_unreadable(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<Errno>().is_some_and(|&e| !is_fatal(e))
+/// A failed read of the target, kept apart from callback errors such as a failed dump write,
+/// which are `io::Error`s too and must abort rather than skip the region.
+#[derive(Debug)]
+struct ReadFailed(io::Error);
+
+impl std::fmt::Display for ReadFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
 }
+
+impl std::error::Error for ReadFailed {}
 
 /// `Ok(None)` if `addr` is no longer readable; `Err` only for fatal errors.
-pub fn read_f32(pid: i32, addr: usize) -> nix::Result<Option<f32>> {
+pub fn read_f32(pid: i32, addr: usize) -> io::Result<Option<f32>> {
     match read_mem(pid, addr, 4) {
         Ok(buf) => Ok(buf.try_into().ok().map(f32::from_ne_bytes)),
-        Err(e) if is_fatal(e) => Err(e),
+        Err(e) if sys::is_fatal(&e) => Err(e),
         Err(_) => Ok(None),
     }
 }
@@ -265,12 +271,12 @@ fn for_each_readable(
     mut f: impl FnMut(usize, &[u8]) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     for m in readable_maps(pid)? {
-        let (start, end) = (m.address.0 as usize, m.address.1 as usize);
+        let (start, end) = (m.start, m.end);
         if let Err(e) = read_region(pid, start, end, &mut f) {
             if !region_unreadable(&e) {
                 return Err(e.context(format!("reading process {pid}")));
             }
-            tracing::debug!("{start:#x}-{end:#x} {:?}: {e}", m.pathname);
+            tracing::debug!("{start:#x}-{end:#x} {}: {e}", m.name);
         }
     }
     Ok(())
@@ -366,9 +372,9 @@ fn elf_image_end(pid: i32, base: usize) -> Option<usize> {
 
 pub fn modules(pid: i32) -> anyhow::Result<Vec<Module>> {
     let mut mods: Vec<Module> = Vec::new();
-    for m in maps(pid)? {
-        let (start, end) = (m.address.0 as usize, m.address.1 as usize);
-        if let MMapPath::Path(path) = m.pathname {
+    for m in sys::regions(pid)? {
+        let (start, end) = (m.start, m.end);
+        if let Some(path) = m.path {
             match mods.iter_mut().find(|md| md.path == path) {
                 Some(md) => md.end = md.end.max(end),
                 None => mods.push(Module {
@@ -444,21 +450,15 @@ pub fn filter(pid: i32, cands: Vec<Cand>, cond: Cond) -> anyhow::Result<Vec<Cand
     let mut kept = Vec::new();
     let mut rest = &cands[..];
     while !rest.is_empty() {
-        // one syscall per batch (IOV_MAX remote iovecs); the kernel stops at the first unreadable one
+        // one syscall per batch on Linux (IOV_MAX remote iovecs); reading stops at the first
+        // unreadable one
         let batch = &rest[..rest.len().min(1024)];
-        let remote: Vec<_> = batch
-            .iter()
-            .map(|&(base, _)| RemoteIoVec { base, len: 4 })
-            .collect();
+        let addrs: Vec<usize> = batch.iter().map(|&(a, _)| a).collect();
         let mut buf = vec![0u8; batch.len() * 4];
-        let n = match process_vm_readv(
-            Pid::from_raw(pid),
-            &mut [IoSliceMut::new(&mut buf)],
-            &remote,
-        ) {
+        let n = match sys::read_batch(pid, &addrs, &mut buf) {
             Ok(n) => n,
             // fatal errors abort before the caller overwrites the candidates file
-            Err(e) if is_fatal(e) => {
+            Err(e) if sys::is_fatal(&e) => {
                 return Err(e).with_context(|| format!("reading process {pid}"));
             }
             Err(_) => 0, // the first candidate is unreadable
@@ -594,6 +594,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn mapped_data_file_is_not_a_module() {
         use nix::sys::mman::{MapFlags, ProtFlags, mmap, munmap};
         use std::num::NonZeroUsize;
@@ -625,6 +626,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn anonymous_mapping_after_a_module_is_not_part_of_it() {
         use nix::sys::mman::{MapFlags, ProtFlags, mmap_anonymous, munmap};
         use std::num::NonZeroUsize;
@@ -712,33 +714,130 @@ mod tests {
         assert_eq!(read_f32(pid, addr + 4).unwrap(), Some(1000.25));
     }
 
+    /// Two read-write pages with the second made read-only, in this process; returns the base.
+    #[cfg(target_os = "linux")]
+    fn rw_then_ro_pages() -> usize {
+        use nix::sys::mman::{MapFlags, ProtFlags, mmap_anonymous, mprotect};
+        let two = std::num::NonZeroUsize::new(8192).unwrap();
+        let rw = ProtFlags::PROT_READ | ProtFlags::PROT_WRITE;
+        let p = unsafe { mmap_anonymous(None, two, rw, MapFlags::MAP_PRIVATE).unwrap() };
+        unsafe { mprotect(p.byte_add(4096), 4096, ProtFlags::PROT_READ).unwrap() };
+        p.as_ptr() as usize
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unmap_pages(base: usize) {
+        let p = std::ptr::NonNull::new(base as *mut std::ffi::c_void).unwrap();
+        unsafe { nix::sys::mman::munmap(p, 8192).unwrap() };
+    }
+
+    #[cfg(windows)]
+    fn rw_then_ro_pages() -> usize {
+        use windows_sys::Win32::System::Memory::*;
+        let p = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                8192,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+        };
+        assert!(!p.is_null());
+        let mut old = 0;
+        assert_ne!(
+            unsafe { VirtualProtect(p.byte_add(4096), 4096, PAGE_READONLY, &mut old) },
+            0
+        );
+        p as usize
+    }
+
+    #[cfg(windows)]
+    fn unmap_pages(base: usize) {
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+        assert_ne!(unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) }, 0);
+    }
+
     #[test]
     fn write_refuses_read_only_and_unmapped_memory_without_partial_writes() {
-        use nix::sys::mman::{MapFlags, ProtFlags, mmap_anonymous, mprotect, munmap};
-        use std::num::NonZeroUsize;
         let pid = std::process::id() as i32;
-        let two = NonZeroUsize::new(8192).unwrap();
-        let flags = MapFlags::MAP_PRIVATE;
-        let rw = ProtFlags::PROT_READ | ProtFlags::PROT_WRITE;
-        let p = unsafe { mmap_anonymous(None, two, rw, flags).unwrap() };
-        let base = p.as_ptr() as usize;
-        // second page read-only: a write spanning both pages must not touch the first page
-        unsafe { mprotect(p.byte_add(4096), 4096, ProtFlags::PROT_READ).unwrap() };
+        let base = rw_then_ro_pages();
+        // a write spanning both pages must not touch the first page
         let err = write_mem(pid, base + 4094, &[1, 2, 3, 4]).unwrap_err();
         assert!(err.to_string().contains("not writable"), "{err}");
         assert_eq!(read_mem(pid, base + 4094, 2).unwrap(), [0, 0]);
+        assert!(write_mem(pid, base + 4096, &[1]).is_err());
+        assert_eq!(read_mem(pid, base + 4096, 1).unwrap(), [0]);
 
-        unsafe { munmap(p, 8192).unwrap() };
+        unmap_pages(base);
         let err = write_mem(pid, base, &[1]).unwrap_err();
         assert!(err.to_string().contains("not mapped"), "{err}");
     }
 
     #[test]
+    #[cfg(windows)]
+    fn guard_pages_are_not_writable() {
+        use windows_sys::Win32::System::Memory::*;
+        let pid = std::process::id() as i32;
+        let prot = PAGE_READWRITE | PAGE_GUARD;
+        let p = unsafe { VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, prot) };
+        assert!(!p.is_null());
+        let err = write_mem(pid, p as usize, &[1]).unwrap_err();
+        assert!(err.to_string().contains("not writable"), "{err}");
+        assert!(
+            readable_maps(pid)
+                .unwrap()
+                .iter()
+                .all(|r| r.start != p as usize)
+        );
+        unmap_pages(p as usize);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn data_view_of_the_exe_is_not_part_of_its_module() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Memory::*;
+        let pid = std::process::id() as i32;
+        let exe = std::env::current_exe().unwrap();
+        let file = File::open(&exe).unwrap();
+        let null = std::ptr::null();
+        let map = unsafe {
+            CreateFileMappingW(
+                file.as_raw_handle(),
+                null,
+                PAGE_READONLY,
+                0,
+                0,
+                std::ptr::null(),
+            )
+        };
+        assert!(!map.is_null());
+        let view = unsafe { MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) };
+        let at = view.Value as usize;
+        let mods = modules(pid).unwrap();
+        unsafe { UnmapViewOfFile(view) };
+        unsafe { CloseHandle(map) };
+        assert_ne!(at, 0);
+        assert!(
+            module_offset(&mods, at).is_none(),
+            "data view at {at:#x} labelled"
+        );
+        let name = exe.file_name().unwrap().to_str().unwrap();
+        let md = find_module(&mods, name).unwrap();
+        assert!((md.base..md.end).contains(&(PTR_DATA.as_ptr() as usize)));
+    }
+
+    #[test]
     fn unreadable_process_is_an_error_not_zero_results() {
-        use std::os::unix::fs::MetadataExt;
-        if std::fs::metadata("/proc/self").unwrap().uid() == 0 {
-            return; // root can read pid 1
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if std::fs::metadata("/proc/self").unwrap().uid() == 0 {
+                return; // root can read pid 1
+            }
         }
+        // on Windows there is no pid 1 (ids are multiples of 4), which must fail the same way
         assert!(scan(1, 0.0, 1.0).is_err());
         assert!(filter(1, vec![(0x1000, 0.0)], Cond::Changed).is_err());
     }
