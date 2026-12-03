@@ -233,12 +233,8 @@ fn main() -> anyhow::Result<()> {
     match Cli::parse().cmd {
         Cmd::Maps { pid } => {
             for m in mat::readable_maps(pid)? {
-                let (start, end) = m.address;
-                println!(
-                    "{start:#014x}-{end:#014x} {:>8} {:?}",
-                    end - start,
-                    m.pathname
-                );
+                let (start, end) = (m.start, m.end);
+                println!("{start:#014x}-{end:#014x} {:>8} {}", end - start, m.name);
             }
         }
         Cmd::Read { pid, addr, len } => hexdump(addr, &mat::read_mem(pid, addr, len)?),

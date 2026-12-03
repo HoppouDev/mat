@@ -1,6 +1,6 @@
 # AGENTS.md: `mat_cli`
 
-The [hard rules](../../AGENTS.md#hard-rules) apply; in particular this crate is read-only (rule 1): no subcommand, flag, or code path here may modify a target process.
+The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../AGENTS.md#hard-rules-windows) apply; in particular this crate is read-only (rule 1): no subcommand, flag, or code path here may modify a target process.
 
 ## Scope
 
@@ -10,7 +10,7 @@ Anything that touches the target process goes through the [`mat` library](../mat
 
 | Subcommand                   | What it does                                                         |
 | ---------------------------- | -------------------------------------------------------------------- |
-| `mat maps <pid>`             | List the readable regions from `/proc/<pid>/maps`                    |
+| `mat maps <pid>`             | List the readable regions (`/proc/<pid>/maps`, or `VirtualQueryEx` on Windows) |
 | `mat read <pid> <addr> <len>`| Hex-dump `len` bytes at `addr` (decimal or `0x…`)                     |
 | `mat dump <pid> [-o file]`   | Write every readable region to one file (default `dump.bin`)          |
 | `mat offset <file> <offset>` | Translate a byte offset in a dump file to the process address        |
