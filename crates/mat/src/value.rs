@@ -1,12 +1,10 @@
-//! Typed values for scanning, and the conditions `scan`/`filter` check.
-
 use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
 
 use crate::error::{Error, Result};
 
-/// The type a scan reads at each address (native byte order).
+/// The type read at each address, in native byte order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ValueType {
     I8,
@@ -63,7 +61,6 @@ impl ValueType {
         matches!(self, ValueType::F32 | ValueType::F64)
     }
 
-    /// Decodes the first `size()` bytes of `b`.
     pub fn decode(self, b: &[u8]) -> Value {
         fn arr<const N: usize>(b: &[u8]) -> [u8; N] {
             b[..N].try_into().unwrap()
@@ -82,7 +79,7 @@ impl ValueType {
         }
     }
 
-    /// Parses a value of this type: decimal, `0x` hex or `-` for integers.
+    /// Parses decimal, `0x` hex, or negative integers.
     pub fn parse(self, s: &str) -> Result<Value> {
         let bad = |reason: String| Error::Parse {
             input: s.to_owned(),
@@ -144,7 +141,6 @@ impl fmt::Display for ValueType {
     }
 }
 
-/// One value read from the target.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Value {
     I8(i8),
@@ -159,7 +155,7 @@ pub enum Value {
     F64(f64),
 }
 
-/// A value widened for comparisons: every integer fits an i128 exactly.
+/// Widened for comparison. Every integer fits an i128.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Num {
     Int(i128),
@@ -212,7 +208,7 @@ impl Value {
         }
     }
 
-    /// Bitwise equality: NaN equals the same NaN, and 0.0 differs from -0.0.
+    /// Bitwise equality, so NaN equals itself and 0.0 differs from -0.0.
     fn same_bits(self, other: Value) -> bool {
         self.to_bytes() == other.to_bytes()
     }
@@ -239,10 +235,10 @@ impl fmt::Display for Value {
     }
 }
 
-/// A condition `scan` and `filter` check against each candidate's previous and current value.
+/// A condition on a candidate's previous and current value.
 #[derive(Clone, Copy, Debug)]
 pub enum Cond {
-    /// Value now equals this (numerically; NaN never matches)
+    /// Value now equals this numerically (NaN never matches)
     Eq(Value),
     /// Value is now in [min, max]
     Range { min: Value, max: Value },
@@ -254,18 +250,17 @@ pub enum Cond {
     Increased,
     /// Value is smaller than at the last scan/filter
     Decreased,
-    /// Value is the last value plus this, wrapping like the integer type does (so `u8` 255 is
-    /// minus one); floats match within 0.01%
+    /// Value is the last value plus this, wrapping for integers. Floats match within 0.01%
     Delta(Value),
 }
 
 impl Cond {
-    /// Whether the condition compares against a previous value (so it cannot start a scan).
+    /// Whether the condition needs a previous value.
     pub fn needs_old(&self) -> bool {
         !matches!(self, Cond::Eq(_) | Cond::Range { .. })
     }
 
-    /// Checks that the condition's values have type `ty` and that a range is not empty.
+    /// Checks value types and that a range is not empty.
     pub fn validate(&self, ty: ValueType) -> Result<()> {
         let check = |v: &Value| {
             if v.ty() == ty {
@@ -288,7 +283,7 @@ impl Cond {
         }
     }
 
-    /// `old` is only consulted when [`Cond::needs_old`]; pass `None` otherwise.
+    /// `old` is only used when [`Cond::needs_old`].
     pub fn matches(&self, old: Option<Value>, new: Value) -> bool {
         let ord = |o: Value| new.partial_cmp_num(o);
         match (self, old) {
@@ -303,7 +298,7 @@ impl Cond {
             (Cond::Decreased, Some(o)) => ord(o) == Some(Ordering::Less),
             (Cond::Delta(d), Some(o)) => match (new.num(), o.num(), d.num()) {
                 (Num::Int(n), Num::Int(o), Num::Int(d)) => {
-                    // modulo the type's width, so an unsigned delta of 255 is u8 "minus one"
+                    // modulo the type's width, so u8 255 means minus one
                     (n - o - d).rem_euclid(1i128 << (8 * new.ty().size())) == 0
                 }
                 (Num::Float(n), Num::Float(o), Num::Float(d)) => {
@@ -316,7 +311,7 @@ impl Cond {
     }
 }
 
-/// A candidate address and the value it held at the last scan/filter.
+/// An address and its value at the last scan or filter.
 pub type Cand = (usize, Value);
 
 #[cfg(test)]

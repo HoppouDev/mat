@@ -1,11 +1,9 @@
-//! Reads a `#[repr(C)]` struct from another process through an address expression.
-//!
-//! `cargo run --example read_struct -- <pid> '[module.dll+0x1234]+0x10'`
+//! Reads a `#[repr(C)]` struct from another process through an address expression. `cargo run --example read_struct -- <pid> '[module.dll+0x1234]+0x10'`
 
 use mat::bytemuck::{Pod, Zeroable};
 use mat::{Expr, Process};
 
-/// Lay the fields out exactly as the target does; the derive rejects padding.
+/// Must match the target's layout exactly, padding included.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 #[bytemuck(crate = "mat::bytemuck")]
@@ -21,7 +19,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let expr: Expr = args.next().ok_or(usage)?.parse()?;
 
     let p = Process::open(pid)?;
-    // resolve once, then read; re-resolve if the object can move
     let addr = *p.resolve(&expr)?.last().unwrap();
     let e: Entity = p.read(addr)?;
     println!("{addr:#x}: {e:?}");

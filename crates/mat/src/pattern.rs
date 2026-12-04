@@ -1,16 +1,14 @@
-//! Byte patterns with wildcards, for signature and string search.
-
 use std::fmt;
 use std::str::FromStr;
 
 use crate::error::{Error, Result};
 
-/// Bytes to find; `None` matches any byte.
+/// Bytes to find. `None` matches any byte.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pattern(pub Vec<Option<u8>>);
 
 impl Pattern {
-    /// `"48 8B 05 ?? ?? ?? ??"`: hex bytes separated by spaces; `??` or `?` is a wildcard.
+    /// `"48 8B 05 ?? ?? ?? ??"`: hex bytes, with `??` or `?` for any byte.
     pub fn parse_hex(s: &str) -> Result<Self> {
         let bad = |reason: &str| Error::Parse {
             input: s.to_owned(),
@@ -29,12 +27,11 @@ impl Pattern {
         Pattern::new(bytes).ok_or_else(|| bad("needs at least one non-wildcard byte"))
     }
 
-    /// Exact bytes, such as UTF-8 text.
     pub fn bytes(b: &[u8]) -> Self {
         Pattern(b.iter().copied().map(Some).collect())
     }
 
-    /// Text as UTF-16 (little-endian, as Windows stores it).
+    /// UTF-16LE text.
     pub fn utf16(s: &str) -> Self {
         Pattern::bytes(
             &s.encode_utf16()
@@ -55,14 +52,13 @@ impl Pattern {
         self.0.is_empty()
     }
 
-    /// Whether the pattern matches at the start of `b`.
     pub fn matches(&self, b: &[u8]) -> bool {
         b.len() >= self.0.len() && self.0.iter().zip(b).all(|(p, b)| p.is_none_or(|p| p == *b))
     }
 
-    /// Offsets in `b` where a match starts, for starts below `limit`.
+    /// Match starts in `b` below `limit`.
     pub(crate) fn find_all(&self, b: &[u8], limit: usize, align: usize) -> Vec<usize> {
-        // anchor on the first fixed byte so most positions are rejected by one compare
+        // anchor on the first fixed byte to reject most positions with one compare
         let (anchor, byte) = self
             .0
             .iter()

@@ -1,5 +1,4 @@
-//! Windows backend: `ReadProcessMemory`/`WriteProcessMemory` and `VirtualQueryEx`.
-//! See the Windows hard rules in the root AGENTS.md: minimal handle rights, closed after each call.
+//! Windows backend. See the Windows hard rules in AGENTS.md.
 
 use std::ffi::OsString;
 use std::io;
@@ -24,8 +23,7 @@ use crate::Region;
 use crate::error::{Error, Fatal, Result};
 
 const READ_ACCESS: u32 = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
-// WriteProcessMemory queries the page protection itself; without query rights it can fail or
-// fall back to changing the protection
+// WriteProcessMemory queries protections itself and may change them without query rights
 const WRITE_ACCESS: u32 = READ_ACCESS | PROCESS_VM_WRITE | PROCESS_VM_OPERATION;
 const WRITABLE: u32 =
     PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
@@ -33,7 +31,7 @@ const READABLE: u32 = WRITABLE | PAGE_READONLY | PAGE_EXECUTE_READ;
 const EXECUTABLE: u32 =
     PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
-/// A process handle closed on drop, so none outlives the call that opened it.
+/// Closed on drop, so no handle outlives its call.
 struct Handle(HANDLE);
 
 impl Handle {
@@ -77,12 +75,12 @@ impl Drop for Handle {
     }
 }
 
-/// Committed regions only; reserved and free address space is not memory.
+/// Committed regions only.
 pub fn regions(pid: i32) -> Result<Vec<Region>> {
     let h = Handle::open(pid, READ_ACCESS).map_err(|e| Error::from_os(pid, 0, e))?;
     let mut out = Vec::new();
     let mut addr = 0usize;
-    // every section of one image shares its allocation base and file, so look the name up once
+    // sections of one image share a file, so look its name up once
     let mut last: Option<(usize, Option<PathBuf>)> = None;
     loop {
         let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
@@ -95,7 +93,7 @@ pub fn regions(pid: i32) -> Result<Vec<Region>> {
             mbi.BaseAddress as usize + mbi.RegionSize,
         );
         if mbi.State == MEM_COMMIT {
-            // a guard page faults on first touch, which would change the target's state
+            // touching a guard page changes the target's state
             let p = if mbi.Protect & PAGE_GUARD != 0 {
                 0
             } else {
@@ -119,8 +117,7 @@ pub fn regions(pid: i32) -> Result<Vec<Region>> {
                 name: file
                     .as_ref()
                     .map_or_else(String::new, |p| p.display().to_string()),
-                // a data view of a DLL (MapViewOfFile, LOAD_LIBRARY_AS_DATAFILE) also starts with
-                // MZ; only the loaded image is the module
+                // data views of a DLL also start with MZ, but only the loaded image is a module
                 path: file.filter(|_| mbi.Type == MEM_IMAGE),
             });
         }
@@ -133,7 +130,7 @@ pub fn read(pid: i32, addr: usize, buf: &mut [u8]) -> io::Result<usize> {
     Handle::open(pid, READ_ACCESS)?.read(addr, buf)
 }
 
-/// Reads `size` bytes from each of `addrs` into `buf`; stops at the first unreadable address.
+/// Reads `size` bytes at each of `addrs`, stopping at the first unreadable one.
 pub fn read_batch(pid: i32, addrs: &[usize], size: usize, buf: &mut [u8]) -> io::Result<usize> {
     let h = Handle::open(pid, READ_ACCESS)?;
     for (i, (&addr, out)) in addrs.iter().zip(buf.chunks_exact_mut(size)).enumerate() {
@@ -144,11 +141,7 @@ pub fn read_batch(pid: i32, addrs: &[usize], size: usize, buf: &mut [u8]) -> io:
     Ok(addrs.len() * size)
 }
 
-/// Writes `data` at `addr`; `Process::write_bytes` has already checked with `VirtualQueryEx` that
-/// every page is committed and writable, so `WriteProcessMemory` never changes a protection to do
-/// it.
-/// shortcut: if the target makes a page read-only between that check and this write,
-/// `WriteProcessMemory` would flip it back for the write; no allowed Win32 call closes that window.
+/// `Process::write_bytes` has checked every page is writable, so `WriteProcessMemory` never changes a protection. shortcut: a page made read-only after the check is made writable again by the write, upgrade if the Windows rules ever allow `NtWriteVirtualMemory`.
 pub fn write(pid: i32, addr: usize, data: &[u8]) -> io::Result<usize> {
     let h = Handle::open(pid, WRITE_ACCESS)?;
     let mut n = 0;
@@ -167,7 +160,7 @@ pub fn write(pid: i32, addr: usize, data: &[u8]) -> io::Result<usize> {
     Ok(n)
 }
 
-/// No permission, or no such process (OpenProcess reports that as an invalid parameter).
+/// OpenProcess reports a missing process as an invalid parameter.
 pub(crate) fn fatal(e: &io::Error) -> Option<Fatal> {
     match e.raw_os_error().map(|c| c as u32) {
         Some(ERROR_ACCESS_DENIED) => Some(Fatal::Denied),
@@ -176,18 +169,16 @@ pub(crate) fn fatal(e: &io::Error) -> Option<Fatal> {
     }
 }
 
-/// Needs `GetProcessTimes`, which the Windows hard rules do not allow (yet).
+/// Needs `GetProcessTimes`, not allowed by the Windows hard rules yet.
 pub fn start_time(_pid: i32) -> Option<u64> {
     None
 }
 
-/// Windows programs are found by their `.exe` module instead.
 pub fn exe_name(_pid: i32) -> Option<String> {
     None
 }
 
-/// Listing processes needs `CreateToolhelp32Snapshot`, which the Windows hard rules do not allow
-/// (yet); see the root AGENTS.md.
+/// Needs `CreateToolhelp32Snapshot`, not allowed by the Windows hard rules yet.
 pub fn find_pids(_name: &str) -> Result<Vec<i32>> {
     Err(Error::Unsupported("finding a process by name"))
 }

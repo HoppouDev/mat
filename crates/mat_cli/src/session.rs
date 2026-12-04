@@ -1,7 +1,4 @@
-//! The session file `scan` starts and `filter` narrows: a header naming the process and value
-//! type, then one `<hex addr> <value>` line per candidate. For an unknown-value scan the
-//! candidates live in a snapshot file next to it until there are few enough to list.
-//! Each change moves the previous session to `<file>.1` … `<file>.5`, so `mat undo` can step back.
+//! The session file: a header line, then one `<hex addr> <value>` line per candidate. Older sessions are kept as `<file>.1` to `<file>.5` for `mat undo`.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -16,16 +13,15 @@ const HISTORY: usize = 5;
 #[derive(Debug, PartialEq)]
 pub struct Session {
     pub pid: i32,
-    /// The process's start time (`Process::start_time`), to notice a restart that reused the pid.
+    /// Start time of the scanned run, to catch a reused pid.
     pub start: Option<u64>,
     pub ty: ValueType,
     pub align: Option<usize>,
-    /// Candidates kept as a snapshot (unknown-value scan) instead of `cands`.
+    /// Candidates kept as a snapshot instead of `cands`.
     pub snapshot: Option<PathBuf>,
     pub cands: Vec<Cand>,
 }
 
-/// `<path>` + `suffix`, e.g. `cands.txt.snap`.
 pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(suffix);
@@ -33,7 +29,7 @@ pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 impl Session {
-    /// Written to `<path>.tmp` and renamed over, so a failed write keeps the old session.
+    /// Saved via `<path>.tmp`, so a failed write keeps the old session.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         let tmp = with_suffix(path, ".tmp");
         let file = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
@@ -46,7 +42,7 @@ impl Session {
             write!(out, " align={a}")?;
         }
         if let Some(s) = &self.snapshot {
-            // the snapshot sits next to the session; store its file name only
+            // stored as a file name, next to the session
             let name = s.file_name().context("snapshot path has no file name")?;
             write!(out, " snapshot={}", name.to_string_lossy())?;
         }
@@ -80,7 +76,7 @@ impl Session {
                 "type" => ty = Some(v.parse::<ValueType>()?),
                 "align" => align = Some(v.parse()?),
                 "snapshot" => snapshot = Some(path.with_file_name(v)),
-                _ => {} // written by a newer mat; ignore
+                _ => {} // from a newer mat
             }
         }
         let ty = ty.context("header has no type=")?;
@@ -101,7 +97,6 @@ impl Session {
         })
     }
 
-    /// Refuses a process that is not the run this session was scanned in.
     pub fn check_same_run(&self, start: Option<u64>) -> anyhow::Result<()> {
         if let (Some(then), Some(now)) = (self.start, start)
             && then != now
@@ -122,7 +117,6 @@ impl Session {
     }
 }
 
-/// A snapshot file name next to `path` that no session uses yet.
 pub fn new_snapshot_path(path: &Path) -> PathBuf {
     (0..)
         .map(|n| with_suffix(path, &format!(".snap-{n}")))
@@ -134,7 +128,7 @@ fn generation(path: &Path, n: usize) -> PathBuf {
     with_suffix(path, &format!(".{n}"))
 }
 
-/// The snapshot a session file refers to, reading only its header.
+/// Reads only the header.
 fn snapshot_of(path: &Path) -> Option<PathBuf> {
     let mut header = String::new();
     BufReader::new(File::open(path).ok()?)
@@ -147,7 +141,7 @@ fn snapshot_of(path: &Path) -> Option<PathBuf> {
     Some(path.with_file_name(name))
 }
 
-/// Deletes `snap` unless the session or one of its history generations still uses it.
+/// Deletes `snap` unless some session in the history uses it.
 fn remove_if_unused(path: &Path, snap: Option<PathBuf>) -> anyhow::Result<()> {
     let Some(snap) = snap else { return Ok(()) };
     let mut sessions =
@@ -158,8 +152,7 @@ fn remove_if_unused(path: &Path, snap: Option<PathBuf>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Moves the current session (if any) to `<path>.1`, shifting older ones down and dropping the
-/// oldest, before a new session is saved at `path`.
+/// Moves the session to `<path>.1`, shifting older ones and dropping the oldest.
 pub fn push_history(path: &Path) -> anyhow::Result<()> {
     if !path.exists() {
         return Ok(());
@@ -180,7 +173,7 @@ pub fn push_history(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Replaces the session with `<path>.1`, the one before the last scan or filter.
+/// Restores `<path>.1`.
 pub fn undo(path: &Path) -> anyhow::Result<()> {
     let prev = generation(path, 1);
     if !prev.exists() {
@@ -244,7 +237,7 @@ mod tests {
             snapshot,
             cands: vec![],
         };
-        // generation 0 uses a snapshot; later ones are lists
+        // generation 0 uses a snapshot, later ones are lists
         let snap = new_snapshot_path(&path);
         std::fs::write(&snap, b"").unwrap();
         session(0, Some(snap.clone())).save(&path).unwrap();
@@ -258,7 +251,7 @@ mod tests {
         undo(&path).unwrap();
         assert_eq!(Session::load(&path).unwrap().snapshot, Some(snap.clone()));
         assert!(undo(&path).is_err()); // history is used up
-        // pushing past the history depth drops generation 0 and, with it, its snapshot
+        // pushing past the depth drops generation 0 and its snapshot
         for pid in 1..=HISTORY as i32 + 1 {
             push_history(&path).unwrap();
             session(pid, None).save(&path).unwrap();
