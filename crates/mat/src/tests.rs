@@ -201,6 +201,8 @@ fn patterns_and_signatures_are_found_in_own_memory() {
     let sig = p.find_signature(&exe, &Pattern::bytes(&MARKER)).unwrap();
     assert!(sig.contains(&(MARKER.as_ptr() as usize)));
     assert!(p.find_signature("no-such-module", &pat).is_err());
+    let empty = p.find_pattern(&Pattern::bytes(b""), &ScanOptions::default());
+    assert!(matches!(empty, Err(Error::Invalid(_))));
 
     // `lea rax, [rip + disp]` in .data, always within 2 GiB of MARKER
     static INSN: [AtomicU8; 7] = [const { AtomicU8::new(0) }; 7];
