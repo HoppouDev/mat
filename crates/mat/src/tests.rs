@@ -80,7 +80,7 @@ fn scan_and_filter_track_a_changing_value() {
         (0x20, f(0.0)),
         (addr, f(0.0)),
     ];
-    let both = p.filter(mixed, &Cond::Changed).unwrap();
+    let both = p.filter(ValueType::F32, mixed, &Cond::Changed).unwrap();
     assert_eq!(both, vec![(addr, f(5000.5)); 2]);
     let empty = Cond::Range {
         min: f(2.0),
@@ -89,15 +89,31 @@ fn scan_and_filter_track_a_changing_value() {
     assert!(p.scan(ValueType::F32, &empty, &opts).is_err());
     assert!(p.scan(ValueType::F32, &Cond::Changed, &opts).is_err()); // needs a snapshot
     assert!(
-        p.filter(vec![(addr, f(0.0))], &Cond::Eq(Value::I32(1)))
-            .is_err()
+        p.filter(
+            ValueType::F32,
+            vec![(addr, f(0.0))],
+            &Cond::Eq(Value::I32(1))
+        )
+        .is_err()
     );
 
-    let kept = p.filter(hits, &Cond::Increased).unwrap();
+    // conditions and types are checked even with no candidates left
+    let backwards = Cond::Range {
+        min: f(5.0),
+        max: f(1.0),
+    };
+    assert!(p.filter(ValueType::F32, vec![], &backwards).is_err());
+    assert!(
+        p.filter(ValueType::I32, vec![(addr, f(1.0))], &Cond::Changed)
+            .is_err()
+    );
+    let kept = p.filter(ValueType::F32, hits, &Cond::Increased).unwrap();
     assert!(kept.contains(&(addr, f(5000.5))));
-    let kept = p.filter(kept, &Cond::Delta(f(0.0))).unwrap();
+    let kept = p
+        .filter(ValueType::F32, kept, &Cond::Delta(f(0.0)))
+        .unwrap();
     assert!(kept.contains(&(addr, f(5000.5))));
-    let changed = p.filter(kept, &Cond::Changed).unwrap();
+    let changed = p.filter(ValueType::F32, kept, &Cond::Changed).unwrap();
     assert!(changed.iter().all(|&(a, _)| a != addr));
 }
 
@@ -172,13 +188,13 @@ fn snapshot_filters_an_unknown_value() {
     let delta = Cond::Decreased;
     let mut last = File::open(&paths[2]).unwrap();
     let still = p
-        .filter(snapshot_cands(&mut last, ty, None).unwrap(), &delta)
+        .filter(ty, snapshot_cands(&mut last, ty, None).unwrap(), &delta)
         .unwrap();
     for path in &paths {
         std::fs::remove_file(path).unwrap();
     }
     assert!(still.iter().all(|&(a, _)| a != addr)); // Delta(0) dropped it
-    let cands2 = p.filter(cands, &delta).unwrap();
+    let cands2 = p.filter(ty, cands, &delta).unwrap();
     assert!(cands2.contains(&(addr, Value::U32(0x5eed_1230))));
 }
 
@@ -556,7 +572,11 @@ fn unreadable_process_is_an_error_not_zero_results() {
     let opts = ScanOptions::default();
     assert!(p.scan(ValueType::F32, &any, &opts).unwrap_err().is_fatal());
     let one = vec![(0x1000, f(0.0))];
-    assert!(p.filter(one, &Cond::Changed).unwrap_err().is_fatal());
+    assert!(
+        p.filter(ValueType::F32, one, &Cond::Changed)
+            .unwrap_err()
+            .is_fatal()
+    );
 }
 
 #[test]

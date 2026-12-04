@@ -247,14 +247,14 @@ impl Process {
     }
 
     /// Candidates still readable and matching `cond`, with their current values.
-    pub fn filter(&self, cands: Vec<Cand>, cond: &Cond) -> Result<Vec<Cand>> {
-        let Some(ty) = cands.first().map(|(_, v)| v.ty()) else {
-            return Ok(cands);
-        };
-        if cands.iter().any(|(_, v)| v.ty() != ty) {
-            return Err(Error::Invalid("candidates have mixed types".into()));
-        }
+    pub fn filter(&self, ty: ValueType, cands: Vec<Cand>, cond: &Cond) -> Result<Vec<Cand>> {
         cond.validate(ty)?;
+        if let Some((addr, v)) = cands.iter().find(|(_, v)| v.ty() != ty) {
+            return Err(Error::Invalid(format!(
+                "candidate {addr:#x} holds a {}, not a {ty}",
+                v.ty()
+            )));
+        }
         let size = ty.size();
         let mut kept = Vec::new();
         let mut rest = &cands[..];

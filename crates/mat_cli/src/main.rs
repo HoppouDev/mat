@@ -488,7 +488,7 @@ fn filter(ctx: &Ctx, cond: &FilterCond, tolerance: Option<f64>, path: &Path) -> 
     s.check_same_run(p.start_time())?;
     let cond = cond.to_cond(s.ty, tolerance)?;
     match s.snapshot.clone() {
-        None => s.cands = p.filter(std::mem::take(&mut s.cands), &cond)?,
+        None => s.cands = p.filter(s.ty, std::mem::take(&mut s.cands), &cond)?,
         Some(snap) => {
             let next = with_suffix(&snap, ".tmp");
             let mut input =
