@@ -1,0 +1,106 @@
+# mat
+
+`mat` reads another process's memory without attaching to it: no ptrace, no debugger, no stopped threads.
+It finds values, follows pointer chains and turns them into module-relative addresses that survive a restart.
+It runs on Linux and Windows (including Windows programs under Wine).
+
+The `mat` command is read-only.
+Writing is only available through the library, and only to memory the target already has mapped writable.
+
+## Build
+
+```bash
+cargo build --release
+```
+
+The binary is `target/release/mat`.
+Shell completions: `mat completions bash` (or `zsh`, `fish`, `elvish`, `powershell`).
+
+## Permissions
+
+On Linux the kernel checks a memory read like a ptrace attach, so with `kernel.yama.ptrace_scope=1` reading a process that is not your child needs root or `CAP_SYS_PTRACE`:
+
+```bash
+sudo setcap cap_sys_ptrace=ep target/release/mat
+```
+
+Rebuilding replaces the binary and drops the capability.
+On Windows, processes of another user or a higher integrity level need `mat` to run elevated.
+
+## Finding a value
+
+A target is a pid or a process name.
+Start a session with the value you can see, then narrow it as the value changes:
+
+```bash
+mat scan app eq 100            # f32 by default; -t i32, u8, f64, ...
+mat filter eq 95               # after the value changed in the program
+mat filter decreased
+mat status                     # how many candidates are left
+mat undo                       # step back if a filter went wrong
+```
+
+For a value you can't see, snapshot first and compare later:
+
+```bash
+mat scan app -t i32 unknown
+mat filter changed
+mat filter delta -1
+```
+
+Sessions live in `cands.txt` (`-c` to choose another file).
+A session refuses to continue if the process restarted and its pid was reused.
+
+## Making the address stable
+
+A value's address usually changes on every run.
+Find a pointer chain from a static address to it, then keep the chains that still work after a restart:
+
+```bash
+mat ptrscan app 0x7f12345678 --depth 4    # saves chains to paths.txt
+# restart the program, find the value again, then:
+mat ptrscan app 0x7f87654321 --verify     # keeps only chains that still lead there
+mat watch app '[[module.dll+0x1234]+0x10]+0x48' -n 3
+```
+
+Address expressions work everywhere an address is taken: `0x7f00`, `module.dll+0x10`, and `[x]` to read the pointer at `x`.
+`mat resolve app '<expr>'` prints each pointer the expression follows.
+
+Code signatures survive rebuilds of the target better than offsets:
+
+```bash
+mat sig app module.dll "48 8B 05 ?? ?? ?? ??" --rip 3,7
+```
+
+## Other commands
+
+| Command | Use |
+| --- | --- |
+| `mat maps <target>` | Readable regions with permissions |
+| `mat modules <target>` | Loaded modules with base and size |
+| `mat read <target> <addr>` | Hex dump, or values with `-t` |
+| `mat find <target> <pattern>` | Byte patterns with `??` wildcards, or `--text`/`--utf16` |
+| `mat refs <target> <addr>` | Pointers into the bytes before `addr` |
+| `mat dump <target>` | Every readable region to one file |
+| `mat offset <file> <offset>` | Hex-editor offset in a dump to a process address |
+
+`--json` prints results as JSON; logs go to stderr.
+Dump and snapshot files contain the target's memory, which can include credentials: don't share them.
+
+## Library
+
+```rust
+use mat::{Expr, Process};
+
+let p = Process::open(pid)?;
+let addr = *p.resolve(&"[module.dll+0x1234]+0x10".parse::<Expr>()?)?.last().unwrap();
+let value: f32 = p.read(addr)?;
+p.write(addr, &100.0f32)?; // refused unless the target already has it mapped writable
+```
+
+`#[repr(C)]` structs work with `read`/`write` through `mat::bytemuck`; see `crates/mat/examples`.
+
+## Development
+
+See [AGENTS.md](AGENTS.md) for the rules every change follows and the layout.
+`cargo test` runs on Linux; `cargo test --target x86_64-pc-windows-gnu` runs the Windows build under Wine.
