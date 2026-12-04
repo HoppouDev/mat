@@ -5,7 +5,7 @@ The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../
 ## Scope
 
 A thin wrapper that builds the `mat` binary.
-It only parses arguments (clap derive), parses `module+0xoff` and `0x…` numbers, reads and writes the candidates file, and formats output.
+It only parses arguments (clap derive), reads and writes the session file and saved pointer chains, and formats output (text, or JSON with `--json`).
 Anything that touches the target process goes through the [`mat` library](../mat/AGENTS.md).
 
 `<target>` is a pid or a process name (Linux matches the command name, the executable's file name and `argv[0]`'s file name; a name that matches several processes is an error listing their pids).
@@ -27,6 +27,7 @@ Wherever an address is taken, it is an address expression such as `0x7f00`, `mod
 | `mat sig <target> <module> <pattern>` | Find a code signature in a module; `--rip <off>,<len>` resolves a RIP-relative operand |
 | `mat watch <target> <addr>` | Print `-n` values of `--type` (default one `f32`) whenever they change, re-resolving pointers each time |
 | `mat refs <target> <addr>` | List pointers into `[addr - max-offset, addr]` (`--max-offset`, default `0x1000`); ones inside a module print as `module+offset` and sort first |
+| `mat ptrscan <target> <addr>` | Find pointer chains from static addresses to `addr` (`--depth`, default 4; `--max-offset`, default `0x1000`) and save them to `-o` (default `paths.txt`); `--verify` keeps only saved chains that still lead to `addr`, e.g. after a restart |
 | `mat resolve <target> <addr>` | Print each pointer an expression follows, then `-n` values of `--type` at the result |
 | `mat completions <shell>` | Print a shell completion script |
 

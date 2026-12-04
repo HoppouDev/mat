@@ -14,6 +14,7 @@ mod error;
 mod expr;
 mod image;
 mod pattern;
+mod ptrscan;
 mod scan;
 mod snapshot;
 #[cfg(target_os = "linux")]
@@ -33,6 +34,7 @@ pub use dump::offset_to_addr;
 pub use error::{Error, Result};
 pub use expr::Expr;
 pub use pattern::Pattern;
+pub use ptrscan::PtrScanOptions;
 pub use scan::{ScanOptions, Scope};
 pub use snapshot::{snapshot_cands, snapshot_len};
 pub use value::{Cand, Cond, Value, ValueType};

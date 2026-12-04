@@ -7,7 +7,10 @@ use std::str::FromStr;
 
 use anyhow::{Context, bail};
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use mat::{Cond, Expr, Module, Pattern, Process, Region, ScanOptions, Scope, Value, ValueType};
+use mat::{
+    Cond, Expr, Module, Pattern, Process, PtrScanOptions, Region, ScanOptions, Scope, Value,
+    ValueType,
+};
 use serde_json::{Value as Json, json};
 
 mod session;
@@ -152,6 +155,28 @@ enum Cmd {
         /// Also look in read-only memory
         #[arg(long)]
         all_regions: bool,
+    },
+    /// Find pointer chains from static addresses to <addr> and save them, one per line; with
+    /// --verify, keep only the saved chains that still lead to <addr> (e.g. after a restart)
+    Ptrscan {
+        target: Target,
+        addr: Expr,
+        /// Most pointers to follow
+        #[arg(long, default_value_t = 4)]
+        depth: usize,
+        #[arg(long, default_value = "0x1000", value_parser = parse_num)]
+        max_offset: usize,
+        /// Stop after this many chains
+        #[arg(long, default_value_t = 10_000)]
+        limit: usize,
+        /// Also follow pointers stored in read-only memory
+        #[arg(long)]
+        all_regions: bool,
+        #[arg(short, long, default_value = "paths.txt")]
+        out: PathBuf,
+        /// Re-check the chains in <out> instead of scanning
+        #[arg(long)]
+        verify: bool,
     },
     /// Evaluate an address expression such as `[[module.dll+0x10]+0x8]+0x48`: print each pointer
     /// it follows and the values at the result
@@ -747,6 +772,70 @@ fn main() -> anyhow::Result<()> {
                 }
                 let statics = hits.iter().filter(|(m, ..)| m.is_some()).count();
                 tracing::info!("{} pointers ({statics} static)", hits.len());
+            }
+        }
+        Cmd::Ptrscan {
+            target,
+            addr,
+            depth,
+            max_offset,
+            limit,
+            all_regions,
+            out,
+            verify,
+        } => {
+            let p = ctx.open(&target)?;
+            let addr = *p.resolve(&addr)?.last().unwrap();
+            let paths = if verify {
+                let mods = p.modules()?;
+                let text = std::fs::read_to_string(&out)
+                    .with_context(|| format!("reading {}", out.display()))?;
+                let saved = text
+                    .lines()
+                    .map(Expr::parse)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let before = saved.len();
+                let kept: Vec<Expr> = saved
+                    .into_iter()
+                    .filter(|e| {
+                        p.resolve_with(&mods, e)
+                            .is_ok_and(|path| path.last() == Some(&addr))
+                    })
+                    .collect();
+                tracing::info!("{} of {before} chains still lead to {addr:#x}", kept.len());
+                kept
+            } else {
+                let opts = PtrScanOptions {
+                    depth,
+                    max_offset,
+                    limit,
+                    scope: if all_regions {
+                        Scope::All
+                    } else {
+                        Scope::Writable
+                    },
+                };
+                let paths = p.pointer_scan(addr, &opts)?;
+                tracing::info!("{} chains to {addr:#x}", paths.len());
+                paths
+            };
+            let lines: Vec<String> = paths.iter().map(Expr::to_string).collect();
+            let tmp = with_suffix(&out, ".tmp");
+            std::fs::write(
+                &tmp,
+                lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+            )
+            .with_context(|| format!("writing {}", tmp.display()))?;
+            std::fs::rename(&tmp, &out).with_context(|| format!("replacing {}", out.display()))?;
+            if ctx.json {
+                print_json(
+                    &json!({"count": lines.len(), "file": out, "chains": &lines[..lines.len().min(SHOW)]}),
+                );
+            } else {
+                for l in lines.iter().take(SHOW) {
+                    println!("{l}");
+                }
+                tracing::info!("saved to {}", out.display());
             }
         }
         Cmd::Resolve {
