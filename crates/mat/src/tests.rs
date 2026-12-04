@@ -12,9 +12,13 @@ fn me() -> Process {
 }
 
 #[test]
-fn own_pointer_width_is_detected() {
+fn own_pointer_width_and_start_time_are_detected() {
     assert_eq!(me().ptr_size(), size_of::<usize>());
     assert!(me().with_ptr_size(3).is_err());
+    // the same run gives the same start time; Windows can't tell yet (rule-gated)
+    assert_eq!(me().start_time(), me().start_time());
+    #[cfg(target_os = "linux")]
+    assert!(me().start_time().is_some_and(|t| t > 0));
 }
 
 #[test]
@@ -496,6 +500,7 @@ fn unreadable_process_is_an_error_not_zero_results() {
     let p = Process {
         pid: 1,
         ptr_size: 8,
+        start: None,
     };
     let any = Cond::Range {
         min: f(0.0),

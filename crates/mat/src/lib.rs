@@ -94,6 +94,7 @@ pub fn find_module<'a>(mods: &'a [Module], name: &str) -> Result<&'a Module> {
 pub struct Process {
     pid: i32,
     ptr_size: usize,
+    start: Option<u64>,
 }
 
 impl Process {
@@ -103,6 +104,7 @@ impl Process {
         let mut p = Process {
             pid,
             ptr_size: size_of::<usize>(),
+            start: sys::start_time(pid),
         };
         let mods = p.modules()?;
         if let Some(n) = p.detect_ptr_size(&mods) {
@@ -137,6 +139,12 @@ impl Process {
 
     pub fn pid(&self) -> i32 {
         self.pid
+    }
+
+    /// When this run of the process started (Linux: clock ticks since boot), so a saved pid can
+    /// be told apart from a new process that reused it. `None` where the platform can't tell.
+    pub fn start_time(&self) -> Option<u64> {
+        self.start
     }
 
     /// Bytes per pointer in the target.
