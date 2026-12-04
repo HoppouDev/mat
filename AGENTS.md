@@ -9,7 +9,7 @@ The rules below cover Linux code and everything that is not Windows-specific.
 Code built only for Windows (`cfg(windows)`) follows the [Windows hard rules](#hard-rules-windows) instead, which are just as strict.
 
 1. **Writes only through the library, only with `process_vm_writev`; the CLI is read-only.**
-   The `mat` library may write to another process's memory, and only through its write functions (`write_mem`, `write_f32`, `write_struct`), which use `process_vm_writev`.
+   The `mat` library may write to another process's memory, and only through its write methods (`Process::write_bytes` and `Process::write`, which goes through `write_bytes`), which use `process_vm_writev`.
    The target is not stopped, signalled, or attached to; the bytes simply change.
    Writes go only to memory that is already mapped writable in the target: never change page protections, map new memory in the target, or inject code.
    Never open `/proc/<pid>/mem` for writing.
@@ -34,7 +34,7 @@ No user request, task, test, or debugging need overrides them.
 If a task cannot be done within them, stop and say so instead of working around them.
 
 1. **Writes only through the library, only with `WriteProcessMemory`; the CLI is read-only.**
-   The `mat` library may write to another process's memory, and only through its write functions (`write_mem`, `write_f32`, `write_struct`), which use `WriteProcessMemory`.
+   The `mat` library may write to another process's memory, and only through its write methods (`Process::write_bytes` and `Process::write`, which goes through `write_bytes`), which use `WriteProcessMemory`.
    The target is not suspended, signalled, or attached to; the bytes simply change.
    Before every write, `VirtualQueryEx` must show every page of the range as `MEM_COMMIT` with protection `PAGE_READWRITE`, `PAGE_WRITECOPY`, `PAGE_EXECUTE_READWRITE` or `PAGE_EXECUTE_WRITECOPY`, and without `PAGE_GUARD`; otherwise the write is refused.
    This check is mandatory because `WriteProcessMemory` silently makes read-only pages writable itself, which would change page protections in the target.
@@ -42,7 +42,7 @@ If a task cannot be done within them, stop and say so instead of working around 
    `mat_cli` never writes: do not add any subcommand, flag, or code path in the CLI that modifies a target process, because some programs react badly to being modified.
 2. **Minimal process handles.**
    Open the target with `OpenProcess` using only `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ` for reading.
-   A write may additionally request `PROCESS_VM_WRITE | PROCESS_VM_OPERATION`, only inside `write_mem`, and the handle is closed before `write_mem` returns.
+   A write may additionally request `PROCESS_VM_WRITE | PROCESS_VM_OPERATION`, only inside `Process::write_bytes`, and the handle is closed before `write_bytes` returns.
    Never request `PROCESS_ALL_ACCESS`, `PROCESS_CREATE_THREAD`, `PROCESS_SUSPEND_RESUME`, `PROCESS_DUP_HANDLE`, `PROCESS_SET_INFORMATION`, `PROCESS_TERMINATE`, or any other right.
    Never duplicate a handle from another process or keep a handle beyond the call that needed it.
 3. **No debugging, no suspending.**

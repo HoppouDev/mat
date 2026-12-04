@@ -6,8 +6,8 @@ rust-version.workspace = true
 license-file.workspace = true
 
 [dependencies]
-anyhow.workspace = true
 bytemuck.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

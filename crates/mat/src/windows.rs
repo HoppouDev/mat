@@ -6,7 +6,6 @@ use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
-use anyhow::Context;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, HANDLE,
 };
@@ -22,6 +21,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::Region;
+use crate::error::{Error, Fatal, Result};
 
 const READ_ACCESS: u32 = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
 // WriteProcessMemory queries the page protection itself; without query rights it can fail or
@@ -76,8 +76,8 @@ impl Drop for Handle {
 }
 
 /// Committed regions only; reserved and free address space is not memory.
-pub fn regions(pid: i32) -> anyhow::Result<Vec<Region>> {
-    let h = Handle::open(pid, READ_ACCESS).with_context(|| format!("opening process {pid}"))?;
+pub fn regions(pid: i32) -> Result<Vec<Region>> {
+    let h = Handle::open(pid, READ_ACCESS).map_err(|e| Error::from_os(pid, 0, e))?;
     let mut out = Vec::new();
     let mut addr = 0usize;
     // every section of one image shares its allocation base and file, so look the name up once
@@ -130,21 +130,22 @@ pub fn read(pid: i32, addr: usize, buf: &mut [u8]) -> io::Result<usize> {
     Handle::open(pid, READ_ACCESS)?.read(addr, buf)
 }
 
-/// Reads 4 bytes from each of `addrs` into `buf`; stops at the first unreadable address.
-pub fn read_batch(pid: i32, addrs: &[usize], buf: &mut [u8]) -> io::Result<usize> {
+/// Reads `size` bytes from each of `addrs` into `buf`; stops at the first unreadable address.
+pub fn read_batch(pid: i32, addrs: &[usize], size: usize, buf: &mut [u8]) -> io::Result<usize> {
     let h = Handle::open(pid, READ_ACCESS)?;
-    for (i, (&addr, out)) in addrs.iter().zip(buf.chunks_exact_mut(4)).enumerate() {
-        if !matches!(h.read(addr, out), Ok(4)) {
-            return Ok(i * 4);
+    for (i, (&addr, out)) in addrs.iter().zip(buf.chunks_exact_mut(size)).enumerate() {
+        if h.read(addr, out).ok() != Some(size) {
+            return Ok(i * size);
         }
     }
-    Ok(addrs.len() * 4)
+    Ok(addrs.len() * size)
 }
 
-/// Writes `data` at `addr`; `write_mem` has already checked with `VirtualQueryEx` that every page
-/// is committed and writable, so `WriteProcessMemory` never changes a protection to do it.
+/// Writes `data` at `addr`; `Process::write_bytes` has already checked with `VirtualQueryEx` that
+/// every page is committed and writable, so `WriteProcessMemory` never changes a protection to do
+/// it.
 /// shortcut: if the target makes a page read-only between that check and this write,
-/// `WriteProcessMemory` would flip it back for the write; no Win32 call closes that window.
+/// `WriteProcessMemory` would flip it back for the write; no allowed Win32 call closes that window.
 pub fn write(pid: i32, addr: usize, data: &[u8]) -> io::Result<usize> {
     let h = Handle::open(pid, WRITE_ACCESS)?;
     let mut n = 0;
@@ -164,9 +165,21 @@ pub fn write(pid: i32, addr: usize, data: &[u8]) -> io::Result<usize> {
 }
 
 /// No permission, or no such process (OpenProcess reports that as an invalid parameter).
-pub fn is_fatal(e: &io::Error) -> bool {
-    matches!(
-        e.raw_os_error().map(|c| c as u32),
-        Some(ERROR_ACCESS_DENIED | ERROR_INVALID_PARAMETER)
-    )
+pub(crate) fn fatal(e: &io::Error) -> Option<Fatal> {
+    match e.raw_os_error().map(|c| c as u32) {
+        Some(ERROR_ACCESS_DENIED) => Some(Fatal::Denied),
+        Some(ERROR_INVALID_PARAMETER) => Some(Fatal::Gone),
+        _ => None,
+    }
+}
+
+/// Windows programs are found by their `.exe` module instead.
+pub fn exe_name(_pid: i32) -> Option<String> {
+    None
+}
+
+/// Listing processes needs `CreateToolhelp32Snapshot`, which the Windows hard rules do not allow
+/// (yet); see the root AGENTS.md.
+pub fn find_pids(_name: &str) -> Result<Vec<i32>> {
+    Err(Error::Unsupported("finding a process by name"))
 }

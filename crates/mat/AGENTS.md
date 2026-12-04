@@ -6,21 +6,23 @@ The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../
 
 All memory reading, writing, scanning, filtering, module and pointer-chain logic lives here, as plain functions on plain values.
 No clap, no file formats other than the dump, no printing; log with `tracing`.
-The platform calls live in `src/linux.rs` and `src/windows.rs`, which provide the same few functions (`regions`, `read`, `read_batch`, `write`, `is_fatal`); everything else in `lib.rs` is shared.
-Writing happens only in `write_mem`, `write_f32` and `write_struct`, all of which go through `write_mem`; it checks `/proc/<pid>/maps` (or `VirtualQueryEx` on Windows) so that the whole range is already mapped writable before calling `process_vm_writev` (or `WriteProcessMemory`).
+Everything goes through a `Process` value (`Process::open(pid)` or `Process::find(name)`), which holds only the pid and the target's pointer width; no OS handle stays open between calls.
+The platform calls live in `src/linux.rs` and `src/windows.rs`, which provide the same few functions (`regions`, `read`, `read_batch`, `write`, `fatal`, `exe_name`, `find_pids`); everything else is shared: `lib.rs` (`Process`, regions, modules), `expr.rs` (address expressions), `scan.rs`, `dump.rs`, `image.rs` (ELF/PE headers) and `error.rs`.
+Writing happens only in `Process::write_bytes` and `Process::write`, which goes through `write_bytes`; it checks `/proc/<pid>/maps` (or `VirtualQueryEx` on Windows) so that the whole range is already mapped writable before calling `process_vm_writev` (or `WriteProcessMemory`).
 On Windows that check is what keeps `WriteProcessMemory` from changing page protections itself.
 
 ## Typed reads and writes
 
-`read_struct::<T>` and `write_struct` handle any `bytemuck` plain-data type: integers, floats, arrays of them, and `#[repr(C)]` structs with `#[derive(Pod, Zeroable)]`.
+`Process::read::<T>` and `Process::write` handle any `bytemuck` plain-data type: integers, floats, arrays of them, and `#[repr(C)]` structs with `#[derive(Pod, Zeroable)]`.
 The derive rejects padding and fields that are not valid for every byte pattern, which is what makes reading arbitrary target bytes into `T` sound; do not bypass it with `unsafe impl Pod`.
 `mat` re-exports `bytemuck`, so users can derive with `#[bytemuck(crate = "mat::bytemuck")]` instead of adding their own dependency.
 Reads need not be aligned and fail unless all `size_of::<T>()` bytes are readable.
 
 ## Errors
 
-`EPERM` and `ESRCH` on Linux, `ERROR_ACCESS_DENIED` and `ERROR_INVALID_PARAMETER` on Windows (no permission, or no such process) are fatal: `dump`, `scan`, `refs` and `filter` return an error instead of a partial result.
-Other read errors mean one region or address is unreadable; that region is skipped (`dump` logs a warning) and that candidate is dropped.
+The library returns `mat::Error`; the CLI wraps it in `anyhow`.
+`Error::Denied` and `Error::Gone` (`EPERM`/`ESRCH` on Linux, `ERROR_ACCESS_DENIED`/`ERROR_INVALID_PARAMETER` on Windows) are fatal (`Error::is_fatal`): `dump`, `scan`, `refs` and `filter` return them instead of a partial result.
+`Error::Unreadable` means one region or address is unreadable; that region is skipped (`dump` logs a warning) and that candidate is dropped.
 An error from writing the dump file aborts the dump.
 
 ## Modules and pointer chains
@@ -30,8 +32,10 @@ A module's range starts at its first mapping in `/proc/<pid>/maps` (on Windows, 
 For PE images (Windows DLLs under Wine/Proton) the end is base + `SizeOfImage` from the in-memory PE header, because Wine maps most sections as anonymous memory.
 For 64-bit ELF the end is the highest `p_vaddr + p_memsz` of its `PT_LOAD` segments, which covers `.bss`; 32-bit ELF keeps its file-backed span.
 Neighbouring anonymous mappings are never counted as part of a module, since they may be heap.
-Chain offsets are applied Cheat Engine style: `[[m.dll+0x10] + 0x8] + 0x48` for start `m.dll+0x10` and offsets `0x8 0x48`.
-An offset that overflows the pointer is an error.
+Addresses are `Expr` values: numbers, module names, `+`/`-`, and `[x]` to read the pointer at `x`, so `[[m.dll+0x10]+0x8]+0x48` is a pointer chain (`Expr::chain` builds one from a start and offsets).
+A `+` or `-` ends a module name only when a number or `[` follows it, so names such as `libstdc++.so.6` work; names with spaces are quoted.
+Pointers are read as wide as the target's (`Process::ptr_size`, from the main `.exe`'s PE machine type, else the ELF class of `/proc/<pid>/exe`), so 32-bit programs under Wine work.
+Arithmetic that overflows is an error.
 
 ## Dump format
 
