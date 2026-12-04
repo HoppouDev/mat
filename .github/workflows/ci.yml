@@ -1,0 +1,45 @@
+# Tests only ever touch the test process's own memory (see the hard rules in AGENTS.md).
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # cog checks every commit message
+      # rust-toolchain.toml pins the toolchain; rustup installs it on first use
+      - run: cargo fmt --all --check
+      - run: cargo test --all-targets
+      - name: Markdown, TOML and whitespace hooks
+        run: |
+          pip install prek
+          prek run --all-files
+      - uses: cocogitto/cocogitto-action@v3
+        with:
+          check: true
+
+  windows:
+    # native Windows: the real WriteProcessMemory, not Wine's
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --all-targets
+
+  wine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y wine wine64 gcc-mingw-w64-x86-64
+      - run: rustup target add x86_64-pc-windows-gnu
+      # .cargo/config.toml runs the test binaries with wine
+      - run: cargo test --all-targets --target x86_64-pc-windows-gnu
+        env:
+          WINEDEBUG: -all

@@ -69,13 +69,16 @@ If you are unsure whether a change violates a rule, treat it as a violation.
 It is a Cargo workspace with two crates, each with its own notes:
 
 - [`crates/mat`](crates/mat/AGENTS.md): the library; all process reading and writing.
-- [`crates/mat_cli`](crates/mat_cli/AGENTS.md): the read-only `mat` binary; arguments, the candidates file, output.
+- [`crates/mat_cli`](crates/mat_cli/AGENTS.md): the read-only `mat` binary; arguments, the session file, output.
+
+[README.md](README.md) is the user guide; keep it in step with the commands.
 
 ## Working on the code
 
 - Rust 1.100.0 (`rust-toolchain.toml`), edition 2024.
 - Dependencies go in the root `Cargo.toml` under `[workspace.dependencies]` and are referenced with `.workspace = true`.
 - `cargo build`, `cargo test`, `cargo fmt`.
+- CI (`.github/workflows/ci.yml`) runs the tests on Linux, on native Windows and under Wine, plus the formatting hooks and `cog check`.
 - `cargo test --target x86_64-pc-windows-gnu` builds for Windows and runs the tests under Wine (`.cargo/config.toml`); it needs that Rust target and `x86_64-w64-mingw32-gcc`.
 - Markdown is linted by `rumdl` (one sentence per line).
 - Commits follow Conventional Commits (checked by `cog verify`).
