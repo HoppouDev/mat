@@ -5,6 +5,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -12,9 +15,10 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0 # cog checks every commit message
+          persist-credentials: false
       # rustup installs the toolchain pinned in rust-toolchain.toml
       - run: cargo fmt --all --check
       - run: cargo test --all-targets
@@ -22,7 +26,7 @@ jobs:
         run: |
           pip install prek
           prek run --all-files
-      - uses: cocogitto/cocogitto-action@v3
+      - uses: cocogitto/cocogitto-action@c7a74f5406bab86da17da0f0e460a69f8219a68c # v3
         with:
           check: true
 
@@ -30,13 +34,17 @@ jobs:
     # native Windows: the real WriteProcessMemory, not Wine's
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - run: cargo test --all-targets
 
   wine:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y wine wine64 gcc-mingw-w64-x86-64
       - run: rustup target add x86_64-pc-windows-gnu
       # .cargo/config.toml runs the test binaries with wine
