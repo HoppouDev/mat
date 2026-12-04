@@ -11,7 +11,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ,
+    MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ,
     PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_READONLY, PAGE_READWRITE,
     PAGE_WRITECOPY, VirtualQueryEx,
 };
@@ -30,6 +30,8 @@ const WRITE_ACCESS: u32 = READ_ACCESS | PROCESS_VM_WRITE | PROCESS_VM_OPERATION;
 const WRITABLE: u32 =
     PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 const READABLE: u32 = WRITABLE | PAGE_READONLY | PAGE_EXECUTE_READ;
+const EXECUTABLE: u32 =
+    PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
 /// A process handle closed on drop, so none outlives the call that opened it.
 struct Handle(HANDLE);
@@ -113,6 +115,7 @@ pub fn regions(pid: i32) -> Result<Vec<Region>> {
                 end,
                 readable: p & READABLE != 0,
                 writable: p & WRITABLE != 0,
+                executable: p & EXECUTABLE != 0,
                 name: file
                     .as_ref()
                     .map_or_else(String::new, |p| p.display().to_string()),

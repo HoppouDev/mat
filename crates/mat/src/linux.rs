@@ -33,6 +33,7 @@ pub fn regions(pid: i32) -> Result<Vec<Region>> {
             end: m.address.1 as usize,
             readable: m.perms.contains(MMPermissions::READ),
             writable: m.perms.contains(MMPermissions::WRITE),
+            executable: m.perms.contains(MMPermissions::EXECUTE),
             name: match &m.pathname {
                 MMapPath::Path(p) => p.display().to_string(),
                 other => format!("{other:?}"),

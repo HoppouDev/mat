@@ -8,22 +8,30 @@ A thin wrapper that builds the `mat` binary.
 It only parses arguments (clap derive), parses `module+0xoff` and `0x…` numbers, reads and writes the candidates file, and formats output.
 Anything that touches the target process goes through the [`mat` library](../mat/AGENTS.md).
 
+`<target>` is a pid or a process name (Linux matches the command name, the executable's file name and `argv[0]`'s file name; a name that matches several processes is an error listing their pids).
+Finding a process by name is Linux-only for now: Windows needs `CreateToolhelp32Snapshot`, which its hard rules do not allow yet.
+Wherever an address is taken, it is an address expression such as `0x7f00`, `module.dll+0x10` or `[[module.dll+0x10]+0x8]+0x48`.
+
 | Subcommand | What it does |
 | --- | --- |
-| `mat maps <pid>` | List the readable regions (`/proc/<pid>/maps`, or `VirtualQueryEx` on Windows) |
-| `mat read <pid> <addr> <len>` | Hex-dump `len` bytes at `addr` (decimal or `0x…`) |
-| `mat dump <pid> [-o file]` | Write every readable region to one file (default `dump.bin`) |
+| `mat maps <target>` | List the readable regions with `rwx` permissions |
+| `mat modules <target>` | List loaded modules with base address and size |
+| `mat read <target> <addr>` | Hex-dump `-n` bytes (default 64), or print `-n` values of `--type` |
+| `mat dump <target> [-o file]` | Write every readable region to one file (default `dump.bin`) |
 | `mat offset <file> <offset>` | Translate a byte offset in a dump file to the process address |
-| `mat scan <pid> eq\|range\|unknown …` | Start a session: values of `-t` type (default `f32`) that match, or a snapshot for an unknown value |
+| `mat scan <target> eq\|range\|unknown …` | Start a session: values of `-t` type (default `f32`) that match, or a snapshot for an unknown value |
 | `mat filter <cond>` | Narrow the session: `eq`, `range`, `changed`, `unchanged`, `increased`, `decreased`, `delta <d>` |
 | `mat undo` | Step the session back to before the last `scan` or `filter` (five steps are kept) |
 | `mat status` | Show the session's process, type and candidate count |
-| `mat find <pid> <pattern>` | Find hex bytes with `??` wildcards, or text with `--text`/`--utf16` |
-| `mat sig <pid> <module> <pattern>` | Find a code signature in a module; `--rip <off>,<len>` resolves a RIP-relative operand |
-| `mat watch <pid> <addr>` | Print `-n` f32s at `addr` whenever they change |
-| `mat refs <pid> <addr>` | List pointers into `[addr - max-offset, addr]` (`--max-offset`, default `0x1000`); ones inside a module print as `module+offset` and sort first |
-| `mat chain <pid> <start> [offsets…]` | Start at an address expression; for each offset read the pointer there and add the offset; print `-n` f32s at the result |
+| `mat find <target> <pattern>` | Find hex bytes with `??` wildcards, or text with `--text`/`--utf16` |
+| `mat sig <target> <module> <pattern>` | Find a code signature in a module; `--rip <off>,<len>` resolves a RIP-relative operand |
+| `mat watch <target> <addr>` | Print `-n` values of `--type` (default one `f32`) whenever they change, re-resolving pointers each time |
+| `mat refs <target> <addr>` | List pointers into `[addr - max-offset, addr]` (`--max-offset`, default `0x1000`); ones inside a module print as `module+offset` and sort first |
+| `mat resolve <target> <addr>` | Print each pointer an expression follows, then `-n` values of `--type` at the result |
+| `mat completions <shell>` | Print a shell completion script |
 
+`--json` (any position) prints results as JSON on stdout; logs always go to stderr.
+`--ptr-size 4|8` overrides the detected pointer width.
 Scans cover writable memory by default; `--all-regions` adds read-only memory and `--module <name>` limits a scan to one module.
 `--align 1` finds values that are not aligned to their size; `--tolerance` turns `eq` on floats into a range.
 

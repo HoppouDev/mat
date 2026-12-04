@@ -12,9 +12,11 @@ license-file = "LICENSE.md"
 anyhow = "1.0.105"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 clap = { version = "4.6.10", features = ["color", "derive"] }
+clap_complete = "4.6.11"
 mat = { path = "crates/mat" }
 nix = { version = "0.32.0", features = ["process", "uio"] }
 procfs = { version = "0.18.0", default-features = false }
+serde_json = "1.0.154"
 thiserror = "2.0.18"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
