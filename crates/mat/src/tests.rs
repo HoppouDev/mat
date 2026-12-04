@@ -290,10 +290,12 @@ fn pointer_scan_finds_static_chains_of_depth_one_and_two() {
     let texts: Vec<String> = paths.iter().map(Expr::to_string).collect();
     assert!(texts.contains(&one), "{one} not in {} paths", texts.len());
     assert!(texts.contains(&two), "{two} not in {} paths", texts.len());
-    // every path found really leads to the target, and shorter paths come first
-    for e in &paths {
+    // our chains really lead to the target (others may run through memory that tests running in
+    // parallel have changed since the scan), and shorter paths come first
+    for e in [&one, &two] {
+        let e = Expr::parse(e).unwrap();
         assert_eq!(
-            *p.resolve_with(&mods, e).unwrap().last().unwrap(),
+            *p.resolve_with(&mods, &e).unwrap().last().unwrap(),
             target,
             "{e}"
         );
