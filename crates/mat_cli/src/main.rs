@@ -1,13 +1,18 @@
-//! `mat` command line: argument parsing, the candidates file, and output formatting around the
-//! `mat` library, which does the memory reading.
+//! `mat` command line: argument parsing, the session file, and output formatting around the `mat`
+//! library, which does the memory reading. Read-only: nothing here writes to a target.
 
 use std::fs::File;
-use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::Context;
-use clap::{Parser, Subcommand};
-use mat::{Cand, Expr, Module, Process};
+use anyhow::{Context, bail};
+use clap::{Args, Parser, Subcommand};
+use mat::{Cand, Cond, Expr, Module, Pattern, Process, ScanOptions, Scope, ValueType};
+
+mod session;
+use session::{Session, with_suffix};
+
+/// Above this many candidates an unknown-value scan stays a snapshot instead of a list.
+const LIST_LIMIT: u64 = 100_000;
 
 #[derive(Parser)]
 #[command(name = "mat", version, about)]
@@ -40,23 +45,52 @@ enum Cmd {
         #[arg(value_parser = parse_num)]
         offset: usize,
     },
-    /// Find every 4-byte-aligned f32 in [min, max] and save them as candidates
+    /// Start a session: find every value of a type that matches, or snapshot for an unknown value
     Scan {
         pid: i32,
-        #[arg(allow_negative_numbers = true)]
-        min: f32,
-        #[arg(allow_negative_numbers = true)]
-        max: f32,
-        #[arg(short, long, default_value = "cands.txt")]
-        cands: PathBuf,
-    },
-    /// Re-read saved candidates and keep those matching a condition
-    Filter {
-        pid: i32,
         #[command(subcommand)]
-        cond: CondArg,
+        cond: ScanCond,
+        #[command(flatten)]
+        args: ScanArgs,
+        /// Value type: i8..i64, u8..u64, f32, f64
+        #[arg(short, long, default_value = "f32", global = true)]
+        r#type: ValueType,
         #[arg(short, long, default_value = "cands.txt", global = true)]
         cands: PathBuf,
+    },
+    /// Re-read the session's candidates and keep those matching a condition
+    Filter {
+        #[command(subcommand)]
+        cond: FilterCond,
+        /// Match floats within this distance for `eq`
+        #[arg(long, global = true)]
+        tolerance: Option<f64>,
+        #[arg(short, long, default_value = "cands.txt", global = true)]
+        cands: PathBuf,
+    },
+    /// Find a byte pattern (`48 8B ?? 05`) or text in memory
+    Find {
+        pid: i32,
+        /// Hex bytes with ?? wildcards, or text with --text/--utf16
+        pattern: String,
+        /// Search for the UTF-8 text `pattern`
+        #[arg(long, conflicts_with = "utf16")]
+        text: bool,
+        /// Search for the UTF-16 text `pattern`
+        #[arg(long)]
+        utf16: bool,
+        #[command(flatten)]
+        args: ScanArgs,
+    },
+    /// Find a code signature inside a module; print matches as module+offset
+    Sig {
+        pid: i32,
+        module: String,
+        /// Hex bytes with ?? wildcards
+        pattern: Pattern,
+        /// Also resolve a RIP-relative operand: <displacement offset>,<instruction length>
+        #[arg(long, value_parser = parse_rip)]
+        rip: Option<(usize, usize)>,
     },
     /// Print <count> f32s at <addr> whenever they change (Ctrl-C to stop)
     Watch {
@@ -75,12 +109,15 @@ enum Cmd {
         addr: usize,
         #[arg(long, default_value = "0x1000", value_parser = parse_num)]
         max_offset: usize,
+        /// Also look in read-only memory
+        #[arg(long)]
+        all_regions: bool,
     },
     /// Follow a pointer chain: start at <start> (module+0xoff or an address), then for each offset
     /// read the pointer there and add the offset; prints <count> f32s at the result
     Chain {
         pid: i32,
-        start: String,
+        start: Expr,
         #[arg(value_parser = parse_num)]
         offsets: Vec<usize>,
         #[arg(short = 'n', long, default_value_t = 3)]
@@ -88,14 +125,68 @@ enum Cmd {
     },
 }
 
-#[derive(Subcommand, Clone, Copy)]
-enum CondArg {
+/// Where and how densely to scan.
+#[derive(Args, Clone)]
+struct ScanArgs {
+    /// Scan every readable region, not only writable ones
+    #[arg(long, conflicts_with = "module")]
+    all_regions: bool,
+    /// Scan only inside this module's image
+    #[arg(long)]
+    module: Option<String>,
+    /// Bytes between candidate addresses (default: the value's size; 1 finds unaligned values)
+    #[arg(long)]
+    align: Option<usize>,
+    /// Match floats within this distance for `eq`
+    #[arg(long)]
+    tolerance: Option<f64>,
+}
+
+impl ScanArgs {
+    fn options(&self) -> ScanOptions {
+        let scope = match (&self.module, self.all_regions) {
+            (Some(m), _) => Scope::Module(m.clone()),
+            (None, true) => Scope::All,
+            (None, false) => Scope::Writable,
+        };
+        ScanOptions {
+            scope,
+            align: self.align,
+        }
+    }
+}
+
+#[derive(Subcommand, Clone)]
+enum ScanCond {
+    /// Value equals <value>
+    Eq {
+        #[arg(allow_negative_numbers = true)]
+        value: String,
+    },
+    /// Value is in [min, max]
+    Range {
+        #[arg(allow_negative_numbers = true)]
+        min: String,
+        #[arg(allow_negative_numbers = true)]
+        max: String,
+    },
+    /// Value not known yet: snapshot memory, then narrow with changed/increased/...
+    Unknown,
+}
+
+#[derive(Subcommand, Clone)]
+enum FilterCond {
+    /// Value now equals <value>
+    Eq {
+        #[arg(allow_negative_numbers = true)]
+        value: String,
+    },
     /// Value is now in [min, max]
     Range {
         #[arg(allow_negative_numbers = true)]
-        min: f32,
+        min: String,
         #[arg(allow_negative_numbers = true)]
-        max: f32,
+        max: String,
     },
     /// Value differs from the last scan/filter
     Changed,
@@ -105,17 +196,51 @@ enum CondArg {
     Increased,
     /// Value is smaller than at the last scan/filter
     Decreased,
+    /// Value changed by exactly <delta> (negative for a decrease) since the last scan/filter
+    Delta {
+        #[arg(allow_negative_numbers = true)]
+        delta: String,
+    },
 }
 
-impl From<CondArg> for mat::Cond {
-    fn from(c: CondArg) -> Self {
-        match c {
-            CondArg::Range { min, max } => mat::Cond::Range { min, max },
-            CondArg::Changed => mat::Cond::Changed,
-            CondArg::Unchanged => mat::Cond::Unchanged,
-            CondArg::Increased => mat::Cond::Increased,
-            CondArg::Decreased => mat::Cond::Decreased,
+/// `eq` with a float tolerance becomes a range.
+fn eq_cond(ty: ValueType, value: &str, tolerance: Option<f64>) -> anyhow::Result<Cond> {
+    let v = ty.parse(value)?;
+    Ok(match tolerance {
+        None => Cond::Eq(v),
+        Some(_) if !ty.is_float() => bail!("--tolerance only applies to f32 and f64"),
+        Some(t) => {
+            let x: f64 = value.parse()?;
+            Cond::Range {
+                min: ty.parse(&(x - t).to_string())?,
+                max: ty.parse(&(x + t).to_string())?,
+            }
         }
+    })
+}
+
+impl FilterCond {
+    fn to_cond(&self, ty: ValueType, tolerance: Option<f64>) -> anyhow::Result<Cond> {
+        Ok(match self {
+            FilterCond::Eq { value } => eq_cond(ty, value, tolerance)?,
+            FilterCond::Range { min, max } => Cond::Range {
+                min: ty.parse(min)?,
+                max: ty.parse(max)?,
+            },
+            FilterCond::Changed => Cond::Changed,
+            FilterCond::Unchanged => Cond::Unchanged,
+            FilterCond::Increased => Cond::Increased,
+            FilterCond::Decreased => Cond::Decreased,
+            FilterCond::Delta { delta } => {
+                let d = ty.parse(delta).ok().or_else(|| {
+                    // a negative delta for an unsigned type wraps, as the subtraction would
+                    let neg: i128 = delta.parse().ok()?;
+                    let bits = (neg as u64) & (u64::MAX >> (64 - 8 * ty.size()));
+                    ty.parse(&bits.to_string()).ok()
+                });
+                Cond::Delta(d.with_context(|| format!("bad {ty} delta {delta}"))?)
+            }
+        })
     }
 }
 
@@ -125,6 +250,11 @@ fn parse_num(s: &str) -> Result<usize, std::num::ParseIntError> {
         Some(hex) => usize::from_str_radix(hex, 16),
         None => s.parse(),
     }
+}
+
+fn parse_rip(s: &str) -> anyhow::Result<(usize, usize)> {
+    let (off, len) = s.split_once(',').context("expected <offset>,<length>")?;
+    Ok((parse_num(off)?, parse_num(len)?))
 }
 
 /// `module+0xoff` label for an address inside a module image.
@@ -159,38 +289,85 @@ fn floats(buf: &[u8]) -> String {
     vals.join("  ")
 }
 
-/// Candidates file: one `<hex addr> <f32>` line per candidate.
-/// Written to `<path>.tmp` and renamed over, so a failed write keeps the old candidates.
-fn save_cands(path: &PathBuf, cands: &[Cand]) -> anyhow::Result<()> {
-    let mut tmp = path.clone().into_os_string();
-    tmp.push(".tmp");
-    let mut out = std::io::BufWriter::new(
-        File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?,
-    );
-    for (addr, v) in cands {
-        writeln!(out, "{addr:#x} {v}")?; // f32 Display round-trips exactly
-    }
-    out.flush()?;
-    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+fn print_cands(cands: &[Cand]) {
     if cands.len() <= 20 {
         for (addr, v) in cands {
             println!("{addr:#014x} {v}");
         }
     }
-    tracing::info!("{} candidates saved to {}", cands.len(), path.display());
+}
+
+fn scan(
+    p: &Process,
+    cond: &ScanCond,
+    args: &ScanArgs,
+    ty: ValueType,
+    path: &Path,
+) -> anyhow::Result<()> {
+    let opts = args.options();
+    let mut s = Session {
+        pid: p.pid(),
+        ty,
+        align: args.align,
+        snapshot: None,
+        cands: Vec::new(),
+    };
+    let cond = match cond {
+        ScanCond::Eq { value } => eq_cond(ty, value, args.tolerance)?,
+        ScanCond::Range { min, max } => Cond::Range {
+            min: ty.parse(min)?,
+            max: ty.parse(max)?,
+        },
+        ScanCond::Unknown => {
+            let snap = with_suffix(path, ".snap");
+            let mut file =
+                File::create(&snap).with_context(|| format!("creating {}", snap.display()))?;
+            p.snapshot(&opts, &mut file)?;
+            s.snapshot = Some(snap);
+            s.save(path)?;
+            tracing::info!("{} {ty} slots saved in {}", s.len()?, path.display());
+            return Ok(());
+        }
+    };
+    s.cands = p.scan(ty, &cond, &opts)?;
+    s.save(path)?;
+    print_cands(&s.cands);
+    tracing::info!("{} candidates saved to {}", s.cands.len(), path.display());
     Ok(())
 }
 
-fn load_cands(path: &PathBuf) -> anyhow::Result<Vec<Cand>> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    text.lines()
-        .map(|line| {
-            let (addr, v) = line.split_once(' ').context("expected `<addr> <value>`")?;
-            Ok((parse_num(addr)?, v.parse()?))
-        })
-        .collect::<anyhow::Result<_>>()
-        .with_context(|| format!("parsing {}", path.display()))
+fn filter(cond: &FilterCond, tolerance: Option<f64>, path: &Path) -> anyhow::Result<()> {
+    let mut s = Session::load(path)?;
+    let p = Process::open(s.pid)?;
+    let cond = cond.to_cond(s.ty, tolerance)?;
+    match s.snapshot.clone() {
+        None => s.cands = p.filter(std::mem::take(&mut s.cands), &cond)?,
+        Some(snap) => {
+            let next = with_suffix(&snap, ".tmp");
+            let mut input =
+                File::open(&snap).with_context(|| format!("opening {}", snap.display()))?;
+            let mut out =
+                File::create(&next).with_context(|| format!("creating {}", next.display()))?;
+            let kept = p.filter_snapshot(s.ty, s.align, &cond, &mut input, &mut out)?;
+            drop(out);
+            if kept <= LIST_LIMIT {
+                s.cands = mat::snapshot_cands(&mut File::open(&next)?, s.ty, s.align)?;
+                s.snapshot = None;
+                s.save(path)?;
+                std::fs::remove_file(&next)?;
+                std::fs::remove_file(&snap)?;
+            } else {
+                std::fs::rename(&next, &snap)?;
+                s.save(path)?;
+                tracing::info!("{kept} {} slots left in the snapshot", s.ty);
+                return Ok(());
+            }
+        }
+    }
+    s.save(path)?;
+    print_cands(&s.cands);
+    tracing::info!("{} candidates saved to {}", s.cands.len(), path.display());
+    Ok(())
 }
 
 fn watch(p: &Process, addr: usize, count: usize, interval_ms: u64) -> anyhow::Result<()> {
@@ -198,7 +375,7 @@ fn watch(p: &Process, addr: usize, count: usize, interval_ms: u64) -> anyhow::Re
     loop {
         let buf = p.read_bytes(addr, count * 4)?;
         if buf.len() < count * 4 {
-            anyhow::bail!(
+            bail!(
                 "{addr:#x}: only {} of {} bytes readable",
                 buf.len(),
                 count * 4
@@ -236,13 +413,60 @@ fn main() -> anyhow::Result<()> {
         }
         Cmd::Scan {
             pid,
-            min,
-            max,
+            cond,
+            args,
+            r#type,
             cands,
-        } => save_cands(&cands, &Process::open(pid)?.scan(min, max)?)?,
-        Cmd::Filter { pid, cond, cands } => {
-            let kept = Process::open(pid)?.filter(load_cands(&cands)?, cond.into())?;
-            save_cands(&cands, &kept)?
+        } => scan(&Process::open(pid)?, &cond, &args, r#type, &cands)?,
+        Cmd::Filter {
+            cond,
+            tolerance,
+            cands,
+        } => filter(&cond, tolerance, &cands)?,
+        Cmd::Find {
+            pid,
+            pattern,
+            text,
+            utf16,
+            args,
+        } => {
+            let pattern = match (text, utf16) {
+                (true, _) => Pattern::bytes(pattern.as_bytes()),
+                (_, true) => Pattern::utf16(&pattern),
+                _ => pattern.parse()?,
+            };
+            let p = Process::open(pid)?;
+            let mods = p.modules()?;
+            let hits = p.find_pattern(&pattern, &args.options())?;
+            for addr in &hits {
+                let label = module_label(&mods, *addr).unwrap_or_default();
+                println!("{addr:#014x}  {label}");
+            }
+            tracing::info!("{} matches", hits.len());
+        }
+        Cmd::Sig {
+            pid,
+            module,
+            pattern,
+            rip,
+        } => {
+            let p = Process::open(pid)?;
+            let mods = p.modules()?;
+            let hits = p.find_signature(&module, &pattern)?;
+            for &addr in &hits {
+                let label = module_label(&mods, addr).unwrap_or_default();
+                match rip {
+                    Some((off, len)) => {
+                        let target = p.rip_target(addr, off, len)?;
+                        let tl = module_label(&mods, target).unwrap_or_default();
+                        println!("{label}  {addr:#014x} -> {target:#014x}  {tl}");
+                    }
+                    None => println!("{label}  {addr:#014x}"),
+                }
+            }
+            if hits.len() != 1 {
+                tracing::warn!("{} matches; a signature should match once", hits.len());
+            }
         }
         Cmd::Watch {
             pid,
@@ -254,11 +478,17 @@ fn main() -> anyhow::Result<()> {
             pid,
             addr,
             max_offset,
+            all_regions,
         } => {
             let p = Process::open(pid)?;
             let mods = p.modules()?;
+            let scope = if all_regions {
+                Scope::All
+            } else {
+                Scope::Writable
+            };
             let mut hits: Vec<_> = p
-                .refs(addr, max_offset)?
+                .refs(addr, max_offset, &scope)?
                 .into_iter()
                 .map(|(loc, ptr)| (module_label(&mods, loc), loc, ptr))
                 .collect();
@@ -277,7 +507,7 @@ fn main() -> anyhow::Result<()> {
             count,
         } => {
             let p = Process::open(pid)?;
-            let path = p.resolve(&Expr::chain(start.parse()?, &offsets))?;
+            let path = p.resolve(&Expr::chain(start, &offsets))?;
             for (i, a) in path.iter().enumerate() {
                 println!("{}{a:#014x}", if i == 0 { "" } else { "-> " });
             }
@@ -292,22 +522,14 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cands_file_round_trips_exactly() {
-        let path = std::env::temp_dir().join(format!("mat-cli-test-{}.txt", std::process::id()));
-        let cands = vec![(0x7f00_0000_1234, -12161.199f32), (16, f32::MIN_POSITIVE)];
-        save_cands(&path, &cands).unwrap();
-        let back = load_cands(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(back, cands);
-    }
+    use mat::Value;
 
     #[test]
     fn parses_numbers_and_labels_module_addresses() {
         assert_eq!(parse_num("0x31c").unwrap(), 0x31c);
         assert_eq!(parse_num("796").unwrap(), 796);
         assert!(parse_num("0x").is_err());
+        assert_eq!(parse_rip("3,7").unwrap(), (3, 7));
         let mods = [Module {
             path: "/x/module.dll".into(),
             base: 0x1000,
@@ -318,5 +540,28 @@ mod tests {
             Some("module.dll+0x40")
         );
         assert_eq!(module_label(&mods, 0x9000), None);
+    }
+
+    #[test]
+    fn command_line_definition_is_valid() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+        let scan = Cli::try_parse_from(["mat", "scan", "1", "-t", "i32", "range", "-5", "5"]);
+        assert!(scan.is_ok());
+        assert!(Cli::try_parse_from(["mat", "scan", "1", "-t", "f16", "unknown"]).is_err());
+    }
+
+    #[test]
+    fn conditions_parse_per_type() {
+        let ty = ValueType::F32;
+        let near = eq_cond(ty, "10", Some(0.5)).unwrap();
+        assert!(near.matches(None, Value::F32(10.4)));
+        assert!(!near.matches(None, Value::F32(10.6)));
+        assert!(eq_cond(ValueType::I32, "10", Some(1.0)).is_err());
+        let down = FilterCond::Delta { delta: "-1".into() };
+        let d = down.to_cond(ValueType::U8, None).unwrap();
+        assert!(d.matches(Some(Value::U8(5)), Value::U8(4)));
+        let d = down.to_cond(ValueType::I32, None).unwrap();
+        assert!(d.matches(Some(Value::I32(5)), Value::I32(4)));
     }
 }

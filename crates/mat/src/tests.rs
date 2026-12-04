@@ -1,7 +1,7 @@
 //! Tests read and write this test process's own memory only (see the hard rules).
 
 use std::fs::File;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 use super::*;
 
@@ -50,38 +50,167 @@ fn dump_round_trips_own_memory() {
     assert!(found);
 }
 
+fn f(v: f32) -> Value {
+    Value::F32(v)
+}
+
 #[test]
 fn scan_and_filter_track_a_changing_value() {
     let p = me();
+    let opts = ScanOptions::default();
     let mut v = Box::new(4242.4242f32);
     let addr = &*v as *const f32 as usize;
 
-    let hits = p.scan(4242.42, 4242.43).unwrap();
+    let near = Cond::Range {
+        min: f(4242.42),
+        max: f(4242.43),
+    };
+    let hits = p.scan(ValueType::F32, &near, &opts).unwrap();
     assert!(hits.iter().any(|&(a, _)| a == addr));
 
     unsafe { std::ptr::write_volatile(&mut *v, 5000.5) };
     // unreadable candidates (first and mid-batch) are dropped, the rest still read
-    let mixed = vec![(0x10, 0.0), (addr, 0.0), (0x20, 0.0), (addr, 0.0)];
-    let both = p.filter(mixed, Cond::Changed).unwrap();
-    assert_eq!(both, vec![(addr, 5000.5); 2]);
-    assert!(p.scan(2.0, 1.0).is_err());
-    let nan = Cond::Range {
-        min: f32::NAN,
-        max: 1.0,
+    let mixed = vec![
+        (0x10, f(0.0)),
+        (addr, f(0.0)),
+        (0x20, f(0.0)),
+        (addr, f(0.0)),
+    ];
+    let both = p.filter(mixed, &Cond::Changed).unwrap();
+    assert_eq!(both, vec![(addr, f(5000.5)); 2]);
+    let empty = Cond::Range {
+        min: f(2.0),
+        max: f(1.0),
     };
-    assert!(p.filter(vec![], nan).is_err());
+    assert!(p.scan(ValueType::F32, &empty, &opts).is_err());
+    assert!(p.scan(ValueType::F32, &Cond::Changed, &opts).is_err()); // needs a snapshot
+    assert!(
+        p.filter(vec![(addr, f(0.0))], &Cond::Eq(Value::I32(1)))
+            .is_err()
+    );
 
-    let kept = p.filter(hits, Cond::Increased).unwrap();
-    assert!(kept.contains(&(addr, 5000.5)));
-    let range = Cond::Range {
-        min: 5000.0,
-        max: 5001.0,
-    };
-    let kept = p.filter(kept, range).unwrap();
-    assert!(kept.contains(&(addr, 5000.5)));
-    let changed = p.filter(kept, Cond::Changed).unwrap();
+    let kept = p.filter(hits, &Cond::Increased).unwrap();
+    assert!(kept.contains(&(addr, f(5000.5))));
+    let kept = p.filter(kept, &Cond::Delta(f(0.0))).unwrap();
+    assert!(kept.contains(&(addr, f(5000.5))));
+    let changed = p.filter(kept, &Cond::Changed).unwrap();
     assert!(changed.iter().all(|&(a, _)| a != addr));
-    assert!(Cond::Unchanged.matches(f32::NAN, f32::NAN)); // bitwise, so NaN == NaN here
+}
+
+#[test]
+fn every_value_type_is_found_aligned_and_unaligned() {
+    let p = me();
+    for ty in ValueType::ALL {
+        // a distinctive value of each type, written once aligned and once one byte off
+        let int = (0x75 + ty.size()).to_string();
+        let v = ty
+            .parse(if ty.is_float() { "-1234.5" } else { &int })
+            .unwrap();
+        let mut buf = Box::new([0u8; 32]);
+        let bytes = v.to_bytes();
+        buf[8..8 + ty.size()].copy_from_slice(&bytes);
+        buf[17..17 + ty.size()].copy_from_slice(&bytes);
+        let (aligned, odd) = (buf.as_ptr() as usize + 8, buf.as_ptr() as usize + 17);
+        let found = |align| {
+            let opts = ScanOptions {
+                align,
+                ..Default::default()
+            };
+            p.scan(ty, &Cond::Eq(v), &opts).unwrap()
+        };
+        let hits = found(None);
+        assert!(hits.contains(&(aligned, v)), "{ty}");
+        if ty.size() > 1 {
+            assert!(
+                !hits.iter().any(|&(a, _)| a == odd),
+                "{ty} unaligned hit with default alignment"
+            );
+        }
+        // unaligned scans read every byte offset; two types cover the window overlap logic
+        if matches!(ty, ValueType::F32 | ValueType::I64) {
+            assert!(found(Some(1)).contains(&(odd, v)), "{ty}");
+        }
+        std::hint::black_box(&mut buf);
+    }
+}
+
+#[test]
+fn snapshot_filters_an_unknown_value() {
+    let p = me();
+    let dir = std::env::temp_dir();
+    let id = std::process::id();
+    let paths: Vec<_> = (0..3)
+        .map(|i| dir.join(format!("mat-snap-{id}-{i}.bin")))
+        .collect();
+    let mut v = Box::new(0x5eed_1234u32);
+    let addr = &*v as *const u32 as usize;
+    let (ty, opts) = (ValueType::U32, ScanOptions::default());
+
+    p.snapshot(&opts, &mut File::create(&paths[0]).unwrap())
+        .unwrap();
+    let mut prev = File::open(&paths[0]).unwrap();
+    assert!(snapshot_len(&mut prev, ty, None).unwrap() > 1000);
+    unsafe { std::ptr::write_volatile(&mut *v, 0x5eed_1239) };
+    let mut out = File::create(&paths[1]).unwrap();
+    let kept = p
+        .filter_snapshot(ty, None, &Cond::Increased, &mut prev, &mut out)
+        .unwrap();
+    drop(out);
+    let mut next = File::open(&paths[1]).unwrap();
+    assert_eq!(snapshot_len(&mut next, ty, None).unwrap(), kept);
+    let cands = snapshot_cands(&mut next, ty, None).unwrap();
+    assert!(cands.contains(&(addr, Value::U32(0x5eed_1239))));
+
+    // a second round narrows by the exact change
+    let mut out = File::create(&paths[2]).unwrap();
+    unsafe { std::ptr::write_volatile(&mut *v, 0x5eed_1230) };
+    p.filter_snapshot(ty, None, &Cond::Delta(Value::U32(0)), &mut next, &mut out)
+        .unwrap();
+    let delta = Cond::Decreased;
+    let mut last = File::open(&paths[2]).unwrap();
+    let still = p
+        .filter(snapshot_cands(&mut last, ty, None).unwrap(), &delta)
+        .unwrap();
+    for path in &paths {
+        std::fs::remove_file(path).unwrap();
+    }
+    assert!(still.iter().all(|&(a, _)| a != addr)); // it changed, so Delta(0) dropped it
+    let cands2 = p.filter(cands, &delta).unwrap();
+    assert!(cands2.contains(&(addr, Value::U32(0x5eed_1230))));
+}
+
+#[test]
+fn patterns_and_signatures_are_found_in_own_memory() {
+    let p = me();
+    let needle = Box::new(*b"mat-pattern-\x01\x02-needle");
+    let at = needle.as_ptr() as usize;
+    let pat = Pattern::parse_hex("6D 61 74 2D 70 61 ?? ?? 65 72 6E").unwrap();
+    let hits = p.find_pattern(&pat, &ScanOptions::default()).unwrap();
+    assert!(hits.contains(&at));
+    assert!(
+        p.find_pattern(&Pattern::bytes(b"needle"), &ScanOptions::default())
+            .unwrap()
+            .contains(&(at + 15))
+    );
+
+    // MARKER lives in the test binary's read-only data
+    let exe = exe_name();
+    let sig = p.find_signature(&exe, &Pattern::bytes(&MARKER)).unwrap();
+    assert!(sig.contains(&(MARKER.as_ptr() as usize)));
+    assert!(p.find_signature("no-such-module", &pat).is_err());
+
+    // a hand-built `lea rax, [rip + disp]` (48 8D 05 <disp32>, 7 bytes) in the binary's own
+    // .data, so it is always within 2 GiB of MARKER
+    static INSN: [AtomicU8; 7] = [const { AtomicU8::new(0) }; 7];
+    let base = INSN.as_ptr() as usize;
+    let disp = i32::try_from(MARKER.as_ptr() as isize - (base as isize + 7)).unwrap();
+    for (b, v) in INSN
+        .iter()
+        .zip([0x48, 0x8d, 0x05].into_iter().chain(disp.to_le_bytes()))
+    {
+        b.store(v, Ordering::SeqCst);
+    }
+    assert_eq!(p.rip_target(base, 3, 7).unwrap(), MARKER.as_ptr() as usize);
 }
 
 // non-zero init puts this in .data (file-backed); zero init puts the other in .bss (anonymous)
@@ -103,7 +232,7 @@ fn refs_and_expressions_find_static_pointers() {
 
     let mods = p.modules().unwrap();
     let exe = exe_name();
-    let hits = p.refs(field, 0x100).unwrap();
+    let hits = p.refs(field, 0x100, &Scope::Writable).unwrap();
     for stat in [&PTR_DATA, &PTR_BSS] {
         let loc = stat.as_ptr() as usize;
         assert!(hits.contains(&(loc, obj.as_ptr() as usize)));
@@ -367,12 +496,14 @@ fn unreadable_process_is_an_error_not_zero_results() {
         pid: 1,
         ptr_size: 8,
     };
-    assert!(p.scan(0.0, 1.0).unwrap_err().is_fatal());
-    assert!(
-        p.filter(vec![(0x1000, 0.0)], Cond::Changed)
-            .unwrap_err()
-            .is_fatal()
-    );
+    let any = Cond::Range {
+        min: f(0.0),
+        max: f(1.0),
+    };
+    let opts = ScanOptions::default();
+    assert!(p.scan(ValueType::F32, &any, &opts).unwrap_err().is_fatal());
+    let one = vec![(0x1000, f(0.0))];
+    assert!(p.filter(one, &Cond::Changed).unwrap_err().is_fatal());
 }
 
 #[test]

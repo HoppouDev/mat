@@ -4,15 +4,19 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use crate::error::{Error, Result};
-use crate::{Process, scan};
+use crate::{Process, Region, scan};
 
 impl Process {
     /// Writes every readable region to `out`; returns total region bytes written. Regions that
     /// cannot be read at all are skipped with a warning; a lost process or a failed file write
     /// aborts.
     pub fn dump(&self, out: &mut File) -> Result<usize> {
+        self.dump_regions(&self.readable_regions()?, out)
+    }
+
+    pub(crate) fn dump_regions(&self, regions: &[Region], out: &mut File) -> Result<usize> {
         let mut total = 0;
-        for r in self.readable_regions()? {
+        for r in regions {
             let header = out.stream_position()?;
             out.write_all(&(r.start as u64).to_le_bytes())?;
             out.write_all(&0u64.to_le_bytes())?; // len, patched once we know how much was readable

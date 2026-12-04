@@ -25,6 +25,14 @@ The library returns `mat::Error`; the CLI wraps it in `anyhow`.
 `Error::Unreadable` means one region or address is unreadable; that region is skipped (`dump` logs a warning) and that candidate is dropped.
 An error from writing the dump file aborts the dump.
 
+## Scanning
+
+`scan` and `filter` work on typed values (`ValueType`: `i8`–`i64`, `u8`–`u64`, `f32`, `f64`, native byte order) and `Cond`s; `Eq` and `Range` can start a scan, the others compare with the previous value.
+`ScanOptions` picks the `Scope` (writable regions by default, all readable regions, or one module's image) and the alignment (the value's size by default).
+Scans and pattern searches run one region per thread and return hits in address order; reads overlap by the value or pattern length, so nothing straddling a 1 MiB read is missed.
+An unknown-value scan starts with `Process::snapshot` (the dump format) and narrows with `filter_snapshot`, which writes only the runs of slots that still match, so millions of candidates stay compact.
+`find_pattern` and `find_signature` take a `Pattern` (hex bytes with `??` wildcards, exact bytes, or UTF-16 text); `rip_target` follows an x86-64 RIP-relative operand.
+
 ## Modules and pointer chains
 
 Only mapped files that start with an ELF or PE header count as modules; data files such as fonts or Wine memfds do not.

@@ -13,7 +13,9 @@ mod dump;
 mod error;
 mod expr;
 mod image;
+mod pattern;
 mod scan;
+mod snapshot;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod sys;
@@ -22,6 +24,7 @@ mod sys;
 mod sys;
 #[cfg(test)]
 mod tests;
+mod value;
 
 /// Re-exported so users can derive `Pod`/`Zeroable` for [`Process::read`]/[`Process::write`]
 /// without their own dependency: add `#[bytemuck(crate = "mat::bytemuck")]` next to the derive.
@@ -29,7 +32,10 @@ pub use bytemuck;
 pub use dump::offset_to_addr;
 pub use error::{Error, Result};
 pub use expr::Expr;
-pub use scan::{Cand, Cond};
+pub use pattern::Pattern;
+pub use scan::{ScanOptions, Scope};
+pub use snapshot::{snapshot_cands, snapshot_len};
+pub use value::{Cand, Cond, Value, ValueType};
 
 /// One mapped region of the target: `/proc/<pid>/maps` on Linux, a committed `VirtualQueryEx`
 /// region on Windows (guard pages count as neither readable nor writable).
