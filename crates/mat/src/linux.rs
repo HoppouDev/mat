@@ -14,7 +14,7 @@ fn proc_error(pid: i32, e: ProcError) -> Error {
     match e {
         ProcError::PermissionDenied(_) => Error::Denied { pid },
         ProcError::NotFound(_) => Error::Gone { pid },
-        ProcError::Io(e, _) => Error::from_os(pid, 0, e),
+        ProcError::Io(e, _) => Error::from_os_process(pid, e),
         e => Error::Io(io::Error::other(e)),
     }
 }
