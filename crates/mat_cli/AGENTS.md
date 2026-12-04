@@ -8,25 +8,31 @@ A thin wrapper that builds the `mat` binary.
 It only parses arguments (clap derive), parses `module+0xoff` and `0x…` numbers, reads and writes the candidates file, and formats output.
 Anything that touches the target process goes through the [`mat` library](../mat/AGENTS.md).
 
-| Subcommand                   | What it does                                                         |
-| ---------------------------- | -------------------------------------------------------------------- |
-| `mat maps <pid>`             | List the readable regions (`/proc/<pid>/maps`, or `VirtualQueryEx` on Windows) |
-| `mat read <pid> <addr> <len>`| Hex-dump `len` bytes at `addr` (decimal or `0x…`)                     |
-| `mat dump <pid> [-o file]`   | Write every readable region to one file (default `dump.bin`)          |
-| `mat offset <file> <offset>` | Translate a byte offset in a dump file to the process address        |
-| `mat scan <pid> <min> <max>` | Save every 4-byte-aligned f32 in `[min, max]` as candidates (`-c`, default `cands.txt`) |
-| `mat filter <pid> <cond>`    | Re-read candidates, keep those matching `range <min> <max>`, `changed`, `unchanged`, `increased` or `decreased` |
-| `mat watch <pid> <addr>`     | Print `-n` f32s at `addr` whenever they change |
+| Subcommand | What it does |
+| --- | --- |
+| `mat maps <pid>` | List the readable regions (`/proc/<pid>/maps`, or `VirtualQueryEx` on Windows) |
+| `mat read <pid> <addr> <len>` | Hex-dump `len` bytes at `addr` (decimal or `0x…`) |
+| `mat dump <pid> [-o file]` | Write every readable region to one file (default `dump.bin`) |
+| `mat offset <file> <offset>` | Translate a byte offset in a dump file to the process address |
+| `mat scan <pid> eq\|range\|unknown …` | Start a session: values of `-t` type (default `f32`) that match, or a snapshot for an unknown value |
+| `mat filter <cond>` | Narrow the session: `eq`, `range`, `changed`, `unchanged`, `increased`, `decreased`, `delta <d>` |
+| `mat find <pid> <pattern>` | Find hex bytes with `??` wildcards, or text with `--text`/`--utf16` |
+| `mat sig <pid> <module> <pattern>` | Find a code signature in a module; `--rip <off>,<len>` resolves a RIP-relative operand |
+| `mat watch <pid> <addr>` | Print `-n` f32s at `addr` whenever they change |
 | `mat refs <pid> <addr>` | List pointers into `[addr - max-offset, addr]` (`--max-offset`, default `0x1000`); ones inside a module print as `module+offset` and sort first |
-| `mat chain <pid> <start> [offsets…]` | Start at `module+0xoff` or an address; for each offset read the pointer there and add the offset; print `-n` f32s at the result |
+| `mat chain <pid> <start> [offsets…]` | Start at an address expression; for each offset read the pointer there and add the offset; print `-n` f32s at the result |
 
-In `module+0xoff` the offset follows the last `+`, so module names such as `libstdc++.so.6` work.
+Scans cover writable memory by default; `--all-regions` adds read-only memory and `--module <name>` limits a scan to one module.
+`--align 1` finds values that are not aligned to their size; `--tolerance` turns `eq` on floats into a range.
 
-## Candidates file
+## Session file
 
-`scan` and `filter` share a text file with one `<hex addr> <f32 value>` line per candidate; `filter` rewrites it with each value updated, so `increased`/`decreased` compare against the previous step.
-The file is written to `<file>.tmp` and renamed over the old one, so a failed write keeps the previous candidates.
-A permission error, an exited process, or an empty range (`min > max`) aborts `scan`/`filter` before the file is written.
+`scan` writes the session file (`-c`, default `cands.txt`) and `filter` rewrites it, so `increased`/`decreased`/`delta` compare against the previous step.
+Its first line is a header, `# mat 2 pid=<pid> type=<type>` plus optional `align=` and `snapshot=`; then one `<hex addr> <value>` line per candidate.
+Files without the header (from older versions) are refused with a message to rescan.
+`scan … unknown` saves a snapshot (`<file>.snap`, in the dump format) instead of a list; each `filter` narrows the snapshot until at most 100 000 candidates are left, then lists them in the session file and deletes the snapshot.
+The session is written to `<file>.tmp` and renamed over the old one, so a failed write keeps the previous candidates.
+A permission error, an exited process, or an empty range aborts `scan`/`filter` before the file is written.
 Addresses that became unreadable (freed memory) are dropped silently.
 
 ## Binary
