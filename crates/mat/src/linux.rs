@@ -53,6 +53,15 @@ pub fn read(pid: i32, addr: usize, buf: &mut [u8]) -> io::Result<usize> {
     )?)
 }
 
+/// Regions overlapping [start, end). The maps file is read whole either way.
+pub fn regions_in(pid: i32, start: usize, end: usize) -> Result<Vec<Region>> {
+    let all = regions(pid)?;
+    Ok(all
+        .into_iter()
+        .filter(|r| r.start < end && start < r.end)
+        .collect())
+}
+
 /// Reads `size` bytes at each of `addrs` in one syscall, stopping at the first unreadable one.
 pub fn read_batch(pid: i32, addrs: &[usize], size: usize, buf: &mut [u8]) -> io::Result<usize> {
     let remote: Vec<_> = addrs

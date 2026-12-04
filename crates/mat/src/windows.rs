@@ -77,9 +77,18 @@ impl Drop for Handle {
 
 /// Committed regions only.
 pub fn regions(pid: i32) -> Result<Vec<Region>> {
+    query(pid, 0, usize::MAX, true)
+}
+
+/// Regions overlapping [start, end), without file names, so a write check stays cheap.
+pub fn regions_in(pid: i32, start: usize, end: usize) -> Result<Vec<Region>> {
+    query(pid, start, end, false)
+}
+
+fn query(pid: i32, from: usize, until: usize, names: bool) -> Result<Vec<Region>> {
     let h = Handle::open(pid, READ_ACCESS).map_err(|e| Error::from_os_process(pid, e))?;
     let mut out = Vec::new();
-    let mut addr = 0usize;
+    let mut addr = from;
     // sections of one image share a file, so look its name up once
     let mut last: Option<(usize, Option<PathBuf>)> = None;
     loop {
@@ -92,6 +101,9 @@ pub fn regions(pid: i32) -> Result<Vec<Region>> {
             mbi.BaseAddress as usize,
             mbi.BaseAddress as usize + mbi.RegionSize,
         );
+        if start >= until {
+            break;
+        }
         if mbi.State == MEM_COMMIT {
             // touching a guard page changes the target's state
             let p = if mbi.Protect & PAGE_GUARD != 0 {
@@ -99,7 +111,7 @@ pub fn regions(pid: i32) -> Result<Vec<Region>> {
             } else {
                 mbi.Protect
             };
-            let file = if [MEM_IMAGE, MEM_MAPPED].contains(&mbi.Type) {
+            let file = if names && [MEM_IMAGE, MEM_MAPPED].contains(&mbi.Type) {
                 let alloc = mbi.AllocationBase as usize;
                 if last.as_ref().is_none_or(|(a, _)| *a != alloc) {
                     last = Some((alloc, h.mapped_file(alloc)));
