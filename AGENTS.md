@@ -8,12 +8,12 @@ If a task cannot be done within them, stop and say so instead of working around 
 The rules below cover Linux code and everything that is not Windows-specific.
 Code built only for Windows (`cfg(windows)`) follows the [Windows hard rules](#hard-rules-windows) instead, which are just as strict.
 
-1. **Writes only through the library, only with `process_vm_writev`; the CLI is read-only.**
+1. **Writes only through the library, only with `process_vm_writev`; the CLI writes only in `mat write`.**
    The `mat` library may write to another process's memory, and only through its write methods (`Process::write_bytes` and `Process::write`, which goes through `write_bytes`), which use `process_vm_writev`.
    The target is not stopped, signalled, or attached to; the bytes simply change.
    Writes go only to memory that is already mapped writable in the target: never change page protections, map new memory in the target, or inject code.
    Never open `/proc/<pid>/mem` for writing.
-   `mat_cli` never writes: do not add any subcommand, flag, or code path in the CLI that modifies a target process, because some programs react badly to being modified.
+   `mat_cli` writes only in its `write` subcommand, which writes one value the user named through `Process::write_bytes`; do not add any other subcommand, flag, or code path in the CLI that modifies a target process, because some programs react badly to being modified.
 2. **No ptrace, no debugging.**
    `mat` never attaches to, stops, or traces a process.
    Never call `ptrace` (`PTRACE_ATTACH`, `PTRACE_SEIZE`, `PTRACE_INTERRUPT`, `PTRACE_POKE*`, or any other request), never send `SIGSTOP`/`SIGTRAP` to a target, and never add a dependency that does (e.g. debugger, breakpoint, or code-injection crates).
@@ -33,13 +33,13 @@ These rules apply to all Windows-specific code (`cfg(windows)`), and to running 
 No user request, task, test, or debugging need overrides them.
 If a task cannot be done within them, stop and say so instead of working around them.
 
-1. **Writes only through the library, only with `WriteProcessMemory`; the CLI is read-only.**
+1. **Writes only through the library, only with `WriteProcessMemory`; the CLI writes only in `mat write`.**
    The `mat` library may write to another process's memory, and only through its write methods (`Process::write_bytes` and `Process::write`, which goes through `write_bytes`), which use `WriteProcessMemory`.
    The target is not suspended, signalled, or attached to; the bytes simply change.
    Before every write, `VirtualQueryEx` must show every page of the range as `MEM_COMMIT` with protection `PAGE_READWRITE`, `PAGE_WRITECOPY`, `PAGE_EXECUTE_READWRITE` or `PAGE_EXECUTE_WRITECOPY`, and without `PAGE_GUARD`; otherwise the write is refused.
    This check is mandatory because `WriteProcessMemory` silently makes read-only pages writable itself, which would change page protections in the target.
    Never call `VirtualProtectEx`, `VirtualAllocEx`, `MapViewOfFile2`/`NtMapViewOfSection` into the target, `CreateRemoteThread`, `QueueUserAPC`, `SetWindowsHookEx`, or anything else that changes protections, maps memory, or runs code in the target.
-   `mat_cli` never writes: do not add any subcommand, flag, or code path in the CLI that modifies a target process, because some programs react badly to being modified.
+   `mat_cli` writes only in its `write` subcommand, which writes one value the user named through `Process::write_bytes`; do not add any other subcommand, flag, or code path in the CLI that modifies a target process, because some programs react badly to being modified.
 2. **Minimal process handles.**
    Open the target with `OpenProcess` using only `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ` for reading.
    A write may additionally request `PROCESS_VM_WRITE | PROCESS_VM_OPERATION`, only inside `Process::write_bytes`, and the handle is closed before `write_bytes` returns.
@@ -69,7 +69,7 @@ If you are unsure whether a change violates a rule, treat it as a violation.
 It is a Cargo workspace with two crates, each with its own notes:
 
 - [`crates/mat`](crates/mat/AGENTS.md): the library; all process reading and writing.
-- [`crates/mat_cli`](crates/mat_cli/AGENTS.md): the read-only `mat` binary; arguments, the session file, output.
+- [`crates/mat_cli`](crates/mat_cli/AGENTS.md): the `mat` binary; arguments, the session file, output, and the one `write` subcommand.
 
 [README.md](README.md) is the user guide; keep it in step with the commands.
 

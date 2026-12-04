@@ -1,11 +1,11 @@
 # AGENTS.md: `mat_cli`
 
-The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../AGENTS.md#hard-rules-windows) apply; in particular this crate is read-only (rule 1): no subcommand, flag, or code path here may modify a target process.
+The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../AGENTS.md#hard-rules-windows) apply; in particular rule 1: only the `write` subcommand may modify a target process, and only through `Process::write_bytes`.
 
 ## Scope
 
 A thin wrapper that builds the `mat` binary.
-It only parses arguments (clap derive), reads and writes the session file and saved pointer chains, and formats output (text, or JSON with `--json`).
+It only parses arguments (clap derive), reads and writes the session file and saved pointer chains, formats output (text, or JSON with `--json`), and passes `mat write` values to `Process::write_bytes`.
 Anything that touches the target process goes through the [`mat` library](../mat/AGENTS.md).
 
 `<target>` is a pid or a process name (Linux matches the command name, the executable's file name and `argv[0]`'s file name; a name that matches several processes is an error listing their pids).
@@ -17,6 +17,7 @@ Wherever an address is taken, it is an address expression such as `0x7f00`, `mod
 | `mat maps <target>` | List the readable regions with `rwx` permissions |
 | `mat modules <target>` | List loaded modules with base address and size |
 | `mat read <target> <addr>` | Hex-dump `-n` bytes (default 64), or print `-n` values of `--type` |
+| `mat write <target> <addr> <value>` | Write one value of `--type` (default `f32`) and print the old and new value; refused unless the whole value is already mapped writable |
 | `mat dump <target> [-o file]` | Write every readable region to one file (default `dump.bin`) |
 | `mat offset <file> <offset>` | Translate a byte offset in a dump file to the process address |
 | `mat scan <target> eq\|range\|unknown …` | Start a session: values of `-t` type (default `f32`) that match, or a snapshot for an unknown value |

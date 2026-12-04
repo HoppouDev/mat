@@ -1,5 +1,5 @@
 //! `mat` command line: argument parsing, the session file, and output formatting around the `mat`
-//! library, which does the memory reading. Read-only: nothing here writes to a target.
+//! library, which does the memory reading. Only `mat write` changes a target (hard rule 1).
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -64,6 +64,16 @@ enum Cmd {
         count: Option<usize>,
         #[arg(short, long)]
         r#type: Option<ValueType>,
+    },
+    /// Write one value at an address expression; refused unless the target already has it
+    /// mapped writable
+    Write {
+        target: Target,
+        addr: Expr,
+        #[arg(allow_negative_numbers = true)]
+        value: String,
+        #[arg(short, long, default_value = "f32")]
+        r#type: ValueType,
     },
     /// Dump every readable region to one file of records: start u64 LE, len u64 LE, len bytes
     Dump {
@@ -632,6 +642,25 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
+        Cmd::Write {
+            target,
+            addr,
+            value,
+            r#type,
+        } => {
+            let p = ctx.open(&target)?;
+            let at = *p.resolve(&addr)?.last().unwrap();
+            let new = r#type.parse(&value)?;
+            let old = read_values(&p, at, r#type, 1)?[0];
+            p.write_bytes(at, &new.to_bytes())?;
+            if ctx.json {
+                print_json(
+                    &json!({"address": hex(at), "old": value_json(&old), "new": value_json(&new)}),
+                );
+            } else {
+                println!("{at:#014x} {old} -> {new}");
+            }
+        }
         Cmd::Dump { target, out } => {
             let mut file =
                 File::create(&out).with_context(|| format!("creating {}", out.display()))?;
@@ -884,6 +913,8 @@ mod tests {
         assert_eq!(target, Target::Name("app".into()));
         assert_eq!(addr.to_string(), "[module.dll+0x10]+0x8");
         assert!(Cli::try_parse_from(["mat", "read", "1", "[0x10"]).is_err());
+        let write = Cli::try_parse_from(["mat", "write", "app", "0x10", "-5", "-t", "i32"]);
+        assert!(matches!(write.unwrap().cmd, Cmd::Write { value, .. } if value == "-5"));
         assert_eq!("4242".parse::<Target>().unwrap(), Target::Pid(4242));
     }
 

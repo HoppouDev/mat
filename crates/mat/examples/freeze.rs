@@ -1,5 +1,5 @@
 //! Keeps writing one value to another process, re-resolving the address each time, until Ctrl-C.
-//! Writing is a library-only feature: the `mat` CLI never writes (see the hard rules).
+//! For a single write, `mat write` is enough; this shows the library calls behind it.
 //!
 //! `cargo run --example freeze -- <pid> '[module.dll+0x1234]+0x10' f32 100`
 
