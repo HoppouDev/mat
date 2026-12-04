@@ -45,6 +45,7 @@ pub struct Region {
     pub end: usize,
     pub readable: bool,
     pub writable: bool,
+    pub executable: bool,
     /// The mapped file, if any; only these can be modules.
     pub path: Option<PathBuf>,
     /// For display: the path, or a kind such as `Heap`/`Stack` on Linux.
