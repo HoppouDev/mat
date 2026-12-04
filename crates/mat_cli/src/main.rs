@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use mat::{Cand, Module};
+use mat::{Cand, Expr, Module, Process};
 
 #[derive(Parser)]
 #[command(name = "mat", version, about)]
@@ -127,20 +127,6 @@ fn parse_num(s: &str) -> Result<usize, std::num::ParseIntError> {
     }
 }
 
-/// `module+0xoff` (resolved against the target's loaded modules) or a plain address.
-fn parse_start(mods: &[Module], start: &str) -> anyhow::Result<usize> {
-    // rsplit: module names can contain '+' (libstdc++.so.6)
-    Ok(match start.rsplit_once('+') {
-        Some((name, off)) => {
-            let off = parse_num(off).with_context(|| format!("bad offset {off}"))?;
-            let base = mat::find_module(mods, name)?.base;
-            base.checked_add(off)
-                .with_context(|| format!("{base:#x} + {off:#x} overflows"))?
-        }
-        None => parse_num(start).with_context(|| format!("bad address {start}"))?,
-    })
-}
-
 /// `module+0xoff` label for an address inside a module image.
 fn module_label(mods: &[Module], addr: usize) -> Option<String> {
     let (md, off) = mat::module_offset(mods, addr)?;
@@ -207,10 +193,10 @@ fn load_cands(path: &PathBuf) -> anyhow::Result<Vec<Cand>> {
         .with_context(|| format!("parsing {}", path.display()))
 }
 
-fn watch(pid: i32, addr: usize, count: usize, interval_ms: u64) -> anyhow::Result<()> {
+fn watch(p: &Process, addr: usize, count: usize, interval_ms: u64) -> anyhow::Result<()> {
     let mut last = Vec::new();
     loop {
-        let buf = mat::read_mem(pid, addr, count * 4)?;
+        let buf = p.read_bytes(addr, count * 4)?;
         if buf.len() < count * 4 {
             anyhow::bail!(
                 "{addr:#x}: only {} of {} bytes readable",
@@ -232,16 +218,16 @@ fn main() -> anyhow::Result<()> {
 
     match Cli::parse().cmd {
         Cmd::Maps { pid } => {
-            for m in mat::readable_maps(pid)? {
+            for m in Process::open(pid)?.readable_regions()? {
                 let (start, end) = (m.start, m.end);
                 println!("{start:#014x}-{end:#014x} {:>8} {}", end - start, m.name);
             }
         }
-        Cmd::Read { pid, addr, len } => hexdump(addr, &mat::read_mem(pid, addr, len)?),
+        Cmd::Read { pid, addr, len } => hexdump(addr, &Process::open(pid)?.read_bytes(addr, len)?),
         Cmd::Dump { pid, out } => {
             let mut file =
                 File::create(&out).with_context(|| format!("creating {}", out.display()))?;
-            let total = mat::dump(pid, &mut file)?;
+            let total = Process::open(pid)?.dump(&mut file)?;
             tracing::info!("dumped {total} bytes to {}", out.display());
         }
         Cmd::Offset { file, offset } => {
@@ -253,9 +239,9 @@ fn main() -> anyhow::Result<()> {
             min,
             max,
             cands,
-        } => save_cands(&cands, &mat::scan(pid, min, max)?)?,
+        } => save_cands(&cands, &Process::open(pid)?.scan(min, max)?)?,
         Cmd::Filter { pid, cond, cands } => {
-            let kept = mat::filter(pid, load_cands(&cands)?, cond.into())?;
+            let kept = Process::open(pid)?.filter(load_cands(&cands)?, cond.into())?;
             save_cands(&cands, &kept)?
         }
         Cmd::Watch {
@@ -263,14 +249,16 @@ fn main() -> anyhow::Result<()> {
             addr,
             count,
             interval_ms,
-        } => watch(pid, addr, count, interval_ms)?,
+        } => watch(&Process::open(pid)?, addr, count, interval_ms)?,
         Cmd::Refs {
             pid,
             addr,
             max_offset,
         } => {
-            let mods = mat::modules(pid)?;
-            let mut hits: Vec<_> = mat::refs(pid, addr, max_offset)?
+            let p = Process::open(pid)?;
+            let mods = p.modules()?;
+            let mut hits: Vec<_> = p
+                .refs(addr, max_offset)?
                 .into_iter()
                 .map(|(loc, ptr)| (module_label(&mods, loc), loc, ptr))
                 .collect();
@@ -288,13 +276,13 @@ fn main() -> anyhow::Result<()> {
             offsets,
             count,
         } => {
-            let start = parse_start(&mat::modules(pid)?, &start)?;
-            let path = mat::resolve_chain(pid, start, &offsets)?;
+            let p = Process::open(pid)?;
+            let path = p.resolve(&Expr::chain(start.parse()?, &offsets))?;
             for (i, a) in path.iter().enumerate() {
                 println!("{}{a:#014x}", if i == 0 { "" } else { "-> " });
             }
             let addr = *path.last().unwrap();
-            println!("{}", floats(&mat::read_mem(pid, addr, count * 4)?));
+            println!("{}", floats(&p.read_bytes(addr, count * 4)?));
         }
     }
 
@@ -316,28 +304,18 @@ mod tests {
     }
 
     #[test]
-    fn parses_numbers_and_chain_starts() {
+    fn parses_numbers_and_labels_module_addresses() {
         assert_eq!(parse_num("0x31c").unwrap(), 0x31c);
         assert_eq!(parse_num("796").unwrap(), 796);
         assert!(parse_num("0x").is_err());
         let mods = [Module {
-            path: "/x/client.dll".into(),
+            path: "/x/module.dll".into(),
             base: 0x1000,
             end: 0x9000,
         }];
-        assert_eq!(parse_start(&mods, "CLIENT.dll+0x40").unwrap(), 0x1040);
-        assert_eq!(parse_start(&mods, "0x5000").unwrap(), 0x5000);
-        assert!(parse_start(&mods, "engine.dll+0x40").is_err());
-        let cpp = [Module {
-            path: "/usr/lib/libstdc++.so.6".into(),
-            base: 0x1000,
-            end: 0x9000,
-        }];
-        assert_eq!(parse_start(&cpp, "libstdc++.so.6+0x40").unwrap(), 0x1040);
-        assert!(parse_start(&cpp, &format!("libstdc++.so.6+{:#x}", usize::MAX)).is_err());
         assert_eq!(
             module_label(&mods, 0x1040).as_deref(),
-            Some("client.dll+0x40")
+            Some("module.dll+0x40")
         );
         assert_eq!(module_label(&mods, 0x9000), None);
     }
