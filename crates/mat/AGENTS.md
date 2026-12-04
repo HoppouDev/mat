@@ -53,13 +53,13 @@ Arithmetic that overflows is an error.
 
 ## Dump format
 
-A dump is a sequence of records, one per readable region, with no file header:
+A dump is a sequence of records, one per readable run of memory, with no file header:
 
 ```text
 start: u64 LE | len: u64 LE | len bytes of memory
 ```
 
-`len` is the number of bytes actually read, which can be less than the region size if the region is only partly readable.
+A region with unreadable pages in it (freed or protected after the regions were listed) is read around page by page and becomes one record per readable run.
 Regions that cannot be read at all (`[vvar]`, guard pages) are skipped and logged as warnings.
 File offsets in a hex editor are not process addresses; `offset_to_addr` converts them.
 

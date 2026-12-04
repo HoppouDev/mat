@@ -15,17 +15,27 @@ impl Process {
     pub(crate) fn dump_regions(&self, regions: &[Region], out: &mut File) -> Result<usize> {
         let mut total = 0;
         for r in regions {
-            let header = out.stream_position()?;
-            out.write_all(&(r.start as u64).to_le_bytes())?;
-            out.write_all(&0u64.to_le_bytes())?; // len, patched below
-            match scan::read_region(self, r.start, r.end, |_, buf| Ok(out.write_all(buf)?)) {
+            // one record per readable run, so a hole in the region starts a new record
+            let mut rec: Option<(u64, usize, usize)> = None; // (header position, start, end)
+            let read = scan::read_region(self, r.start, r.end, |addr, buf| {
+                if rec.is_none_or(|(_, _, end)| end != addr) {
+                    finish(out, rec.take())?;
+                    rec = Some((out.stream_position()?, addr, addr));
+                    out.write_all(&(addr as u64).to_le_bytes())?;
+                    out.write_all(&0u64.to_le_bytes())?; // len, patched by finish
+                }
+                out.write_all(buf)?;
+                if let Some(rec) = &mut rec {
+                    rec.2 = addr + buf.len();
+                }
+                Ok(())
+            });
+            finish(out, rec)?;
+            match read {
                 Ok(n) => {
-                    out.seek(SeekFrom::Start(header + 8))?;
-                    out.write_all(&(n as u64).to_le_bytes())?;
-                    out.seek(SeekFrom::End(0))?;
                     if n < r.end - r.start {
                         tracing::warn!(
-                            "{:#x}-{:#x} {}: short read, {n} of {} bytes",
+                            "{:#x}-{:#x} {}: only {n} of {} bytes readable",
                             r.start,
                             r.end,
                             r.name,
@@ -37,15 +47,22 @@ impl Process {
                 Err(e @ Error::Unreadable { .. }) => {
                     // e.g. [vvar] and guard pages
                     tracing::warn!("{:#x}-{:#x} {}: {e}", r.start, r.end, r.name);
-                    out.seek(SeekFrom::Start(header))?; // drop the header
                 }
                 Err(e) => return Err(e),
             }
         }
-        let end = out.stream_position()?;
-        out.set_len(end)?; // drop a dangling header
         Ok(total)
     }
+}
+
+/// Patches the length of the record `rec` once all its bytes are written.
+fn finish(out: &mut File, rec: Option<(u64, usize, usize)>) -> Result<()> {
+    if let Some((header, start, end)) = rec {
+        out.seek(SeekFrom::Start(header + 8))?;
+        out.write_all(&((end - start) as u64).to_le_bytes())?;
+        out.seek(SeekFrom::End(0))?;
+    }
+    Ok(())
 }
 
 /// Converts a file offset in a dump to the process address it holds.
