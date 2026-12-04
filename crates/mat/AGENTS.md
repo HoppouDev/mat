@@ -35,7 +35,7 @@ An unknown-value scan starts with `Process::snapshot` (the dump format) and narr
 
 ## Pointer scanning
 
-`Process::pointer_scan` reads every pointer-aligned value in scope that points into readable memory, sorts them by value, then searches backwards from the target, one level per pointer.
+`Process::pointer_scan` searches backwards from the target with one pass over memory per level, keeping only the pointers whose value is at most `max_offset` below a frontier address, so memory use follows the search rather than the number of pointers in the target.
 A pointer stored inside a module image is a static root and ends a path; a location already reached by a shorter path is not expanded again, which keeps the search from exploding.
 Results are `Expr` chains, shortest first; resolving one again later (with `resolve_with`) is how a chain is checked after a restart.
 
