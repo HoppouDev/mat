@@ -90,6 +90,14 @@ pub(crate) fn fatal(e: &io::Error) -> Option<Fatal> {
     }
 }
 
+/// When the process started, in clock ticks since boot; with the pid it identifies one run.
+pub fn start_time(pid: i32) -> Option<u64> {
+    Process::new(pid)
+        .and_then(|p| p.stat())
+        .ok()
+        .map(|s| s.starttime)
+}
+
 /// File name of the process's executable, if `/proc/<pid>/exe` is readable.
 pub fn exe_name(pid: i32) -> Option<String> {
     let exe = Process::new(pid).and_then(|p| p.exe()).ok()?;

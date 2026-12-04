@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand};
 use mat::{Cand, Cond, Expr, Module, Pattern, Process, ScanOptions, Scope, ValueType};
 
 mod session;
-use session::{Session, with_suffix};
+use session::{Session, new_snapshot_path, push_history, with_suffix};
 
 /// Above this many candidates an unknown-value scan stays a snapshot instead of a list.
 const LIST_LIMIT: u64 = 100_000;
@@ -66,6 +66,16 @@ enum Cmd {
         #[arg(long, global = true)]
         tolerance: Option<f64>,
         #[arg(short, long, default_value = "cands.txt", global = true)]
+        cands: PathBuf,
+    },
+    /// Step the session back to before the last scan or filter
+    Undo {
+        #[arg(short, long, default_value = "cands.txt")]
+        cands: PathBuf,
+    },
+    /// Show the session: process, value type and how many candidates are left
+    Status {
+        #[arg(short, long, default_value = "cands.txt")]
         cands: PathBuf,
     },
     /// Find a byte pattern (`48 8B ?? 05`) or text in memory
@@ -307,6 +317,7 @@ fn scan(
     let opts = args.options();
     let mut s = Session {
         pid: p.pid(),
+        start: p.start_time(),
         ty,
         align: args.align,
         snapshot: None,
@@ -319,17 +330,19 @@ fn scan(
             max: ty.parse(max)?,
         },
         ScanCond::Unknown => {
-            let snap = with_suffix(path, ".snap");
+            let snap = new_snapshot_path(path);
             let mut file =
                 File::create(&snap).with_context(|| format!("creating {}", snap.display()))?;
             p.snapshot(&opts, &mut file)?;
             s.snapshot = Some(snap);
+            push_history(path)?;
             s.save(path)?;
             tracing::info!("{} {ty} slots saved in {}", s.len()?, path.display());
             return Ok(());
         }
     };
     s.cands = p.scan(ty, &cond, &opts)?;
+    push_history(path)?;
     s.save(path)?;
     print_cands(&s.cands);
     tracing::info!("{} candidates saved to {}", s.cands.len(), path.display());
@@ -339,6 +352,7 @@ fn scan(
 fn filter(cond: &FilterCond, tolerance: Option<f64>, path: &Path) -> anyhow::Result<()> {
     let mut s = Session::load(path)?;
     let p = Process::open(s.pid)?;
+    s.check_same_run(p.start_time())?;
     let cond = cond.to_cond(s.ty, tolerance)?;
     match s.snapshot.clone() {
         None => s.cands = p.filter(std::mem::take(&mut s.cands), &cond)?,
@@ -350,20 +364,23 @@ fn filter(cond: &FilterCond, tolerance: Option<f64>, path: &Path) -> anyhow::Res
                 File::create(&next).with_context(|| format!("creating {}", next.display()))?;
             let kept = p.filter_snapshot(s.ty, s.align, &cond, &mut input, &mut out)?;
             drop(out);
+            // the old snapshot stays: the previous session in the history still uses it
             if kept <= LIST_LIMIT {
                 s.cands = mat::snapshot_cands(&mut File::open(&next)?, s.ty, s.align)?;
                 s.snapshot = None;
-                s.save(path)?;
                 std::fs::remove_file(&next)?;
-                std::fs::remove_file(&snap)?;
             } else {
-                std::fs::rename(&next, &snap)?;
+                let renamed = new_snapshot_path(path);
+                std::fs::rename(&next, &renamed)?;
+                s.snapshot = Some(renamed);
+                push_history(path)?;
                 s.save(path)?;
                 tracing::info!("{kept} {} slots left in the snapshot", s.ty);
                 return Ok(());
             }
         }
     }
+    push_history(path)?;
     s.save(path)?;
     print_cands(&s.cands);
     tracing::info!("{} candidates saved to {}", s.cands.len(), path.display());
@@ -423,6 +440,22 @@ fn main() -> anyhow::Result<()> {
             tolerance,
             cands,
         } => filter(&cond, tolerance, &cands)?,
+        Cmd::Undo { cands } => {
+            session::undo(&cands)?;
+            let s = Session::load(&cands)?;
+            print_cands(&s.cands);
+            tracing::info!("back to {} candidates", s.len()?);
+        }
+        Cmd::Status { cands } => {
+            let s = Session::load(&cands)?;
+            let kind = if s.snapshot.is_some() {
+                "snapshot slots"
+            } else {
+                "candidates"
+            };
+            println!("process {}, type {}: {} {kind}", s.pid, s.ty, s.len()?);
+            print_cands(&s.cands);
+        }
         Cmd::Find {
             pid,
             pattern,

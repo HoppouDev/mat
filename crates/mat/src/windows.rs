@@ -173,6 +173,11 @@ pub(crate) fn fatal(e: &io::Error) -> Option<Fatal> {
     }
 }
 
+/// Needs `GetProcessTimes`, which the Windows hard rules do not allow (yet).
+pub fn start_time(_pid: i32) -> Option<u64> {
+    None
+}
+
 /// Windows programs are found by their `.exe` module instead.
 pub fn exe_name(_pid: i32) -> Option<String> {
     None
