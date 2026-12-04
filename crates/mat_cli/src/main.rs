@@ -819,6 +819,12 @@ fn main() -> anyhow::Result<()> {
                             .is_ok_and(|path| path.last() == Some(&addr))
                     })
                     .collect();
+                if kept.is_empty() {
+                    bail!(
+                        "none of the {before} chains lead to {addr:#x}, {} left unchanged",
+                        out.display()
+                    );
+                }
                 tracing::info!("{} of {before} chains still lead to {addr:#x}", kept.len());
                 kept
             } else {
