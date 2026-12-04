@@ -429,8 +429,9 @@ fn write_refuses_read_only_and_unmapped_memory_without_partial_writes() {
     assert_eq!(p.read_bytes(base + 4096, 1).unwrap(), [0]);
 
     unmap_pages(base);
-    let err = p.write_bytes(base, &[1]).unwrap_err();
-    assert!(matches!(err, Error::NotMapped { .. }), "{err}");
+    // not `base`: another test's thread may map memory there as soon as it is freed
+    let err = p.write_bytes(0x10, &[1]).unwrap_err();
+    assert!(matches!(err, Error::NotMapped { addr: 0x10 }), "{err}");
 }
 
 #[test]
