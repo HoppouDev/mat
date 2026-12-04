@@ -203,7 +203,7 @@ impl Process {
             .checked_add(data.len())
             .ok_or_else(|| Error::Overflow(format!("{addr:#x} + {} bytes", data.len())))?;
         let mut covered = addr;
-        for r in self.regions()? {
+        for r in sys::regions_in(self.pid, addr, end)? {
             if r.start <= covered && covered < r.end {
                 if !r.writable {
                     return Err(Error::NotWritable {
