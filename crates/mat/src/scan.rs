@@ -179,6 +179,11 @@ impl Process {
 
     /// Addresses of `pattern`, at multiples of `opts.align` (default 1).
     pub fn find_pattern(&self, pattern: &Pattern, opts: &ScanOptions) -> Result<Vec<usize>> {
+        if !pattern.0.iter().any(Option::is_some) {
+            return Err(Error::Invalid(
+                "a pattern needs at least one fixed byte".into(),
+            ));
+        }
         let align = opts.align.unwrap_or(1).max(1);
         let regions = self.scope_regions(&opts.scope)?;
         self.par_regions(&regions, |r| {
