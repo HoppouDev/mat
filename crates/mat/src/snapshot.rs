@@ -5,7 +5,7 @@ use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 
 use crate::Process;
 use crate::error::{Error, Result};
-use crate::scan::{CHUNK, ScanOptions};
+use crate::scan::{CHUNK, ScanOptions, read_chunk};
 use crate::value::{Cand, Cond, ValueType};
 
 /// (body offset, address, length) of each record.
@@ -84,15 +84,12 @@ impl Process {
                 input.seek(SeekFrom::Start(body + off as u64))?;
                 input.read_exact(&mut old)?;
                 let base = start + off;
-                let new = match self.read_bytes(base, want) {
-                    Ok(b) => b,
-                    Err(e) if e.is_fatal() => return Err(e),
-                    Err(_) => Vec::new(),
-                };
+                let (new, readable) = read_chunk(self, base, want, false)?;
                 let mut s = 0;
                 while s < step && s + size <= want {
-                    let keep = s + size <= new.len()
-                        && cond.matches(Some(ty.decode(&old[s..])), ty.decode(&new[s..]));
+                    let whole = readable.iter().any(|&(a, b)| a <= s && s + size <= b);
+                    let keep =
+                        whole && cond.matches(Some(ty.decode(&old[s..])), ty.decode(&new[s..]));
                     let addr = base + s;
                     if !keep {
                         flush(&mut run, &mut w)?;

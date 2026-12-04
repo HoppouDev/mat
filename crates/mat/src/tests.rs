@@ -453,9 +453,26 @@ fn rw_then_ro_pages() -> usize {
 }
 
 #[cfg(target_os = "linux")]
-fn unmap_pages(base: usize) {
+fn unmap_pages(base: usize, len: usize) {
     let p = std::ptr::NonNull::new(base as *mut std::ffi::c_void).unwrap();
-    unsafe { nix::sys::mman::munmap(p, 8192).unwrap() };
+    unsafe { nix::sys::mman::munmap(p, len).unwrap() };
+}
+
+/// Three RW pages with the middle one then made inaccessible, in this process. Returns the base.
+#[cfg(target_os = "linux")]
+fn three_pages() -> usize {
+    use nix::sys::mman::{MapFlags, ProtFlags, mmap_anonymous};
+    let len = std::num::NonZeroUsize::new(3 * 4096).unwrap();
+    let rw = ProtFlags::PROT_READ | ProtFlags::PROT_WRITE;
+    let p = unsafe { mmap_anonymous(None, len, rw, MapFlags::MAP_PRIVATE).unwrap() };
+    p.as_ptr() as usize
+}
+
+#[cfg(target_os = "linux")]
+fn hide_middle(base: usize) {
+    use nix::sys::mman::{ProtFlags, mprotect};
+    let p = std::ptr::NonNull::new((base + 4096) as *mut std::ffi::c_void).unwrap();
+    unsafe { mprotect(p, 4096, ProtFlags::PROT_NONE).unwrap() };
 }
 
 #[cfg(windows)]
@@ -479,7 +496,33 @@ fn rw_then_ro_pages() -> usize {
 }
 
 #[cfg(windows)]
-fn unmap_pages(base: usize) {
+fn three_pages() -> usize {
+    use windows_sys::Win32::System::Memory::*;
+    let p = unsafe {
+        VirtualAlloc(
+            std::ptr::null(),
+            3 * 4096,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        )
+    };
+    assert!(!p.is_null());
+    p as usize
+}
+
+#[cfg(windows)]
+fn hide_middle(base: usize) {
+    use windows_sys::Win32::System::Memory::*;
+    let mut old = 0;
+    let middle = (base + 4096) as *const std::ffi::c_void;
+    assert_ne!(
+        unsafe { VirtualProtect(middle, 4096, PAGE_NOACCESS, &mut old) },
+        0
+    );
+}
+
+#[cfg(windows)]
+fn unmap_pages(base: usize, _len: usize) {
     use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
     assert_ne!(unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) }, 0);
 }
@@ -495,7 +538,7 @@ fn write_refuses_read_only_and_unmapped_memory_without_partial_writes() {
     assert!(p.write_bytes(base + 4096, &[1]).is_err());
     assert_eq!(p.read_bytes(base + 4096, 1).unwrap(), [0]);
 
-    unmap_pages(base);
+    unmap_pages(base, 8192);
     // not `base`: other tests' threads may map it once freed
     let err = p.write_bytes(0x10, &[1]).unwrap_err();
     assert!(matches!(err, Error::NotMapped { addr: 0x10 }), "{err}");
@@ -513,7 +556,7 @@ fn guard_pages_are_not_writable() {
     assert!(matches!(err, Error::NotWritable { .. }), "{err}");
     let regions = p.readable_regions().unwrap();
     assert!(regions.iter().all(|r| r.start != page as usize));
-    unmap_pages(page as usize);
+    unmap_pages(page as usize, 4096);
 }
 
 #[test]
@@ -547,6 +590,65 @@ fn data_view_of_the_exe_is_not_part_of_its_module() {
     );
     let md = find_module(&mods, &exe_name()).unwrap();
     assert!((md.base..md.end).contains(&(PTR_DATA.as_ptr() as usize)));
+}
+
+#[test]
+fn reads_continue_past_a_hole_in_a_region() {
+    let p = me();
+    let base = three_pages();
+    let r = Region {
+        start: base,
+        end: base + 3 * 4096,
+        readable: true,
+        writable: true,
+        executable: false,
+        path: None,
+        name: String::new(),
+    };
+    let dir = std::env::temp_dir().join(format!("mat-hole-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (before, after, dump) = (dir.join("before"), dir.join("after"), dir.join("dump"));
+    // the hole appears after the snapshot, like a page freed while a scan runs
+    p.dump_regions(
+        std::slice::from_ref(&r),
+        &mut File::create(&before).unwrap(),
+    )
+    .unwrap();
+    hide_middle(base);
+
+    let mut runs = Vec::new();
+    let n = scan::read_region(&p, r.start, r.end, |a, b| {
+        runs.push((a, b.len()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((runs, n), (vec![(base, 4096), (base + 8192, 4096)], 8192));
+
+    let total = p
+        .dump_regions(std::slice::from_ref(&r), &mut File::create(&dump).unwrap())
+        .unwrap();
+    let mut f = File::open(&dump).unwrap();
+    assert_eq!(total, 8192);
+    assert_eq!(offset_to_addr(&mut f, 16).unwrap(), base as u64);
+    assert_eq!(
+        offset_to_addr(&mut f, 16 + 4096 + 16).unwrap(),
+        (base + 8192) as u64
+    );
+
+    let ty = ValueType::U32;
+    let mut out = File::create(&after).unwrap();
+    let kept = p
+        .filter_snapshot(
+            ty,
+            None,
+            &Cond::Unchanged,
+            &mut File::open(&before).unwrap(),
+            &mut out,
+        )
+        .unwrap();
+    assert_eq!(kept, 2 * 4096 / 4); // every slot outside the hole
+    unmap_pages(base, 3 * 4096);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

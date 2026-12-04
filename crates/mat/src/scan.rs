@@ -38,28 +38,63 @@ impl ScanOptions {
     }
 }
 
-/// Reads [start, end) in CHUNK pieces and returns the bytes read. Errors only if nothing could be read, the process is gone, or `f` fails.
+const PAGE: usize = 0x1000;
+
+/// Reads `len` bytes at `addr` and returns them with the readable (from, to) offsets. A hole (memory freed or protected since the regions were listed) is read around page by page. With `first`, an unreadable first page fails the whole read, so a region like [vvar] is skipped after two syscalls.
+pub(crate) fn read_chunk(
+    p: &Process,
+    addr: usize,
+    len: usize,
+    first: bool,
+) -> Result<(Vec<u8>, Vec<(usize, usize)>)> {
+    // Windows fails the whole read if any page is unreadable, so only the first page decides
+    let mut failed = match p.read_bytes(addr, len) {
+        Ok(b) if b.len() == len => return Ok((b, vec![(0, len)])),
+        Err(e) if e.is_fatal() => return Err(e),
+        Err(e) => Some(e),
+        Ok(_) => None,
+    };
+    let mut buf = vec![0u8; len];
+    let mut ok: Vec<(usize, usize)> = Vec::new();
+    let mut from = 0;
+    while from < len {
+        let to = ((addr + from) / PAGE + 1) * PAGE - addr;
+        let to = to.min(len);
+        match p.read_bytes(addr + from, to - from) {
+            Ok(b) if b.len() == to - from => {
+                buf[from..to].copy_from_slice(&b);
+                match ok.last_mut() {
+                    Some(run) if run.1 == from => run.1 = to,
+                    _ => ok.push((from, to)),
+                }
+            }
+            Err(e) if e.is_fatal() => return Err(e),
+            Err(e) if first && from == 0 => return Err(failed.take().unwrap_or(e)),
+            _ => {}
+        }
+        from = to;
+    }
+    Ok((buf, ok))
+}
+
+/// Reads [start, end) in CHUNK pieces, calling `f` for each readable run, and returns the bytes read. Errors only if the first byte is unreadable, the process is gone, or `f` fails.
 pub(crate) fn read_region(
     p: &Process,
     start: usize,
     end: usize,
     mut f: impl FnMut(usize, &[u8]) -> Result<()>,
 ) -> Result<usize> {
-    let mut addr = start;
+    let (mut addr, mut total) = (start, 0);
     while addr < end {
         let len = CHUNK.min(end - addr);
-        let buf = match p.read_bytes(addr, len) {
-            Ok(buf) => buf,
-            Err(e) if addr == start || e.is_fatal() => return Err(e),
-            Err(_) => break,
-        };
-        f(addr, &buf)?;
-        addr += buf.len();
-        if buf.len() < len {
-            break;
+        let (buf, ok) = read_chunk(p, addr, len, addr == start)?;
+        for (from, to) in ok {
+            f(addr + from, &buf[from..to])?;
+            total += to - from;
         }
+        addr += len;
     }
-    Ok(addr - start)
+    Ok(total)
 }
 
 /// [`read_region`] with `overlap` extra bytes per piece, so nothing straddling two pieces is missed. `f` reports only matches starting below `starts`.
@@ -73,14 +108,9 @@ fn read_windows(
     while addr < r.end {
         let step = CHUNK.min(r.end - addr);
         let len = (step + overlap).min(r.end - addr);
-        let buf = match p.read_bytes(addr, len) {
-            Ok(buf) => buf,
-            Err(e) if addr == r.start || e.is_fatal() => return Err(e),
-            Err(_) => break,
-        };
-        f(addr, &buf, step.min(buf.len()));
-        if buf.len() < len {
-            break;
+        let (buf, ok) = read_chunk(p, addr, len, addr == r.start)?;
+        for (from, to) in ok.into_iter().filter(|&(from, _)| from < step) {
+            f(addr + from, &buf[from..to], (step - from).min(to - from));
         }
         addr += step;
     }
