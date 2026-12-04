@@ -85,14 +85,11 @@ impl ValueType {
             input: s.to_owned(),
             reason,
         };
-        if self.is_float() {
-            let v: f64 = s
-                .parse()
-                .map_err(|e| bad(format!("not a {}: {e}", self.name())))?;
-            return Ok(match self {
-                ValueType::F32 => Value::F32(v as f32),
-                _ => Value::F64(v),
-            });
+        let not = |e: std::num::ParseFloatError| bad(format!("not a {}: {e}", self.name()));
+        match self {
+            ValueType::F32 => return Ok(Value::F32(s.parse().map_err(not)?)),
+            ValueType::F64 => return Ok(Value::F64(s.parse().map_err(not)?)),
+            _ => {}
         }
         let (neg, digits) = match s.strip_prefix('-') {
             Some(rest) => (true, rest),
@@ -329,6 +326,10 @@ mod tests {
         }
         assert_eq!(ValueType::I16.parse("-0x10").unwrap(), Value::I16(-16));
         assert!(ValueType::U8.parse("256").is_err());
+        // parsed as f32 directly, so the shortest text of an f32 reads back as that f32
+        for x in [0.1f32, 16777217.0, f32::MIN_POSITIVE, 3.4028235e38] {
+            assert_eq!(ValueType::F32.parse(&x.to_string()).unwrap(), Value::F32(x));
+        }
         assert!(ValueType::U32.parse("-1").is_err());
         assert!("f16".parse::<ValueType>().is_err());
 
