@@ -1,10 +1,10 @@
-# mat
+# Mat (Memory Access Toolkit)
 
-`mat` reads another process's memory without attaching to it: no ptrace, no debugger, no stopped threads.
+Mat reads another process's memory without attaching to it.
 It finds values, follows pointer chains and turns them into module-relative addresses that survive a restart.
-It runs on Linux and Windows (including Windows programs under Wine).
+Mat currently supports both Linux and Windows (including Windows programs under Wine).
 
-`mat write` changes one value at a time; nothing else in the command modifies the target.
+`mat write` changes one value at a time and nothing else in the command modifies the target.
 Writes only go to memory the target already has mapped writable, and the target is never stopped.
 
 ## Build
@@ -119,4 +119,5 @@ Use integers for `bool`, enums and pointers, since they aren't valid for every b
 ## Development
 
 See [AGENTS.md](AGENTS.md) for the rules every change follows and the layout.
-`cargo test` runs on Linux; `cargo test --target x86_64-pc-windows-gnu` runs the Windows build under Wine.
+`cargo test` runs on Linux and on Windows.
+On Linux, `cargo test --target x86_64-pc-windows-gnu` runs the Windows build under Wine; it needs that Rust target and `x86_64-w64-mingw32-gcc`.
