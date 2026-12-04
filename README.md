@@ -99,7 +99,22 @@ let value: f32 = p.read(addr)?;
 p.write(addr, &100.0f32)?; // refused unless the target already has it mapped writable
 ```
 
-`#[repr(C)]` structs work with `read`/`write` through `mat::bytemuck`; see `crates/mat/examples`.
+To decode a C struct, mirror its layout and derive `Pod`:
+
+```rust
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)] // from mat::bytemuck
+#[bytemuck(crate = "mat::bytemuck")]
+struct Entity {
+    pos: [f32; 3],
+    alive: u8,      // C bool
+    _pad: [u8; 3],  // padding the C compiler adds must be spelled out
+    next: u64,      // a pointer: u32 on 32-bit targets (`p.ptr_size()`)
+}
+let e: Entity = p.read(addr)?;
+```
+
+Use integers for `bool`, enums and pointers, since they aren't valid for every byte pattern; see `crates/mat/examples/read_struct.rs`.
 
 ## Development
 
