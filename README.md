@@ -7,6 +7,11 @@ Mat currently supports both Linux and Windows (including Windows programs under 
 `mat write` changes one value at a time and nothing else in the command modifies the target.
 Writes only go to memory the target already has mapped writable, and the target is never stopped.
 
+> [!CAUTION]
+> Anti-cheat software may detect `mat` and programs built on its library.
+> Avoid using it on protected programs and even a fully sandboxed one still presents a risk of detection.
+> Use this program and library at your own descretion as I am not liable for anything that you choose to do with it and it has no warranty.
+
 ## Build
 
 ```bash
@@ -85,8 +90,10 @@ mat sig app module.dll "48 8B 05 ?? ?? ?? ??" --rip 3,7
 | `mat dump <target>` | Every readable region to one file |
 | `mat offset <file> <offset>` | Hex-editor offset in a dump to a process address |
 
-`--json` prints results as JSON; logs go to stderr.
-Dump and snapshot files contain the target's memory, which can include credentials: don't share them.
+`--json` prints results as JSON and logs go to stderr.
+
+> [!CAUTION]
+> Dump and snapshot files contain the target's memory, which can include credentials
 
 ## Library
 
@@ -114,10 +121,11 @@ struct Entity {
 let e: Entity = p.read(addr)?;
 ```
 
-Use integers for `bool`, enums and pointers, since they aren't valid for every byte pattern; see `crates/mat/examples/read_struct.rs`.
+Use integers for `bool`, enums and pointers, since they aren't valid for every byte pattern, such as in the example `crates/mat/examples/read_struct.rs`.
 
 ## Development
 
 See [AGENTS.md](AGENTS.md) for the rules every change follows and the layout.
 `cargo test` runs on Linux and on Windows.
-On Linux, `cargo test --target x86_64-pc-windows-gnu` runs the Windows build under Wine; it needs that Rust target and `x86_64-w64-mingw32-gcc`.
+On Linux, `cargo test --target x86_64-pc-windows-gnu` runs the Windows build under Wine.
+It needs that Rust target and `x86_64-w64-mingw32-gcc`.
