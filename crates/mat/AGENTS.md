@@ -33,6 +33,12 @@ Scans and pattern searches run one region per thread and return hits in address 
 An unknown-value scan starts with `Process::snapshot` (the dump format) and narrows with `filter_snapshot`, which writes only the runs of slots that still match, so millions of candidates stay compact.
 `find_pattern` and `find_signature` take a `Pattern` (hex bytes with `??` wildcards, exact bytes, or UTF-16 text); `rip_target` follows an x86-64 RIP-relative operand.
 
+## Pointer scanning
+
+`Process::pointer_scan` reads every pointer-aligned value in scope that points into readable memory, sorts them by value, then searches backwards from the target, one level per pointer.
+A pointer stored inside a module image is a static root and ends a path; a location already reached by a shorter path is not expanded again, which keeps the search from exploding.
+Results are `Expr` chains, shortest first; resolving one again later (with `resolve_with`) is how a chain is checked after a restart.
+
 ## Modules and pointer chains
 
 Only mapped files that start with an ELF or PE header count as modules; data files such as fonts or Wine memfds do not.

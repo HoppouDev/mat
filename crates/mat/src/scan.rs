@@ -121,7 +121,7 @@ impl Process {
 
     /// Runs `f` on each region on all cores and concatenates the results in region order.
     /// Unreadable regions are skipped; any other error stops the scan.
-    fn par_regions<T: Send>(
+    pub(crate) fn par_regions<T: Send>(
         &self,
         regions: &[Region],
         f: impl Fn(&Region) -> Result<Vec<T>> + Sync,
