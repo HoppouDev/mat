@@ -54,10 +54,14 @@ pub struct Module {
 
 impl Module {
     pub fn name(&self) -> String {
-        // split on both separators: Windows paths show up under Wine
-        let s = self.path.to_string_lossy();
-        s.rsplit(['/', '\\']).next().unwrap_or_default().to_owned()
+        file_name(&self.path)
     }
+}
+
+fn file_name(path: &std::path::Path) -> String {
+    // split on both separators: Windows paths show up under Wine
+    let s = path.to_string_lossy();
+    s.rsplit(['/', '\\']).next().unwrap_or_default().to_owned()
 }
 
 /// The module containing `addr`, and the offset into it.
@@ -98,8 +102,8 @@ impl Process {
             ptr_size: size_of::<usize>(),
             start: sys::start_time(pid),
         };
-        let mods = p.modules()?;
-        if let Some(n) = p.detect_ptr_size(&mods) {
+        let regions = p.regions()?;
+        if let Some(n) = p.detect_ptr_size(&regions) {
             p.ptr_size = n;
         }
         Ok(p)
@@ -140,15 +144,19 @@ impl Process {
         self.ptr_size
     }
 
-    fn detect_ptr_size(&self, mods: &[Module]) -> Option<usize> {
-        let exe = mods
+    /// Reads only the main executable's header, not every module's.
+    fn detect_ptr_size(&self, regions: &[Region]) -> Option<usize> {
+        let name = |r: &Region| r.path.as_deref().map(file_name);
+        let exe = regions
             .iter()
-            .filter(|m| m.name().to_ascii_lowercase().ends_with(".exe"))
-            .find_map(|m| image::pe_ptr_size(self, m.base));
+            .filter(|r| name(r).is_some_and(|n| n.to_ascii_lowercase().ends_with(".exe")))
+            .find_map(|r| image::pe_ptr_size(self, r.start));
         exe.or_else(|| {
-            let name = sys::exe_name(self.pid)?;
-            let md = mods.iter().find(|m| m.name() == name)?;
-            image::elf_ptr_size(self, md.base)
+            let exe = sys::exe_name(self.pid)?;
+            let r = regions
+                .iter()
+                .find(|r| name(r).as_deref() == Some(exe.as_str()))?;
+            image::elf_ptr_size(self, r.start)
         })
     }
 
