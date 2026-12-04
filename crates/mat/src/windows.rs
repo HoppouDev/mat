@@ -77,7 +77,7 @@ impl Drop for Handle {
 
 /// Committed regions only.
 pub fn regions(pid: i32) -> Result<Vec<Region>> {
-    let h = Handle::open(pid, READ_ACCESS).map_err(|e| Error::from_os(pid, 0, e))?;
+    let h = Handle::open(pid, READ_ACCESS).map_err(|e| Error::from_os_process(pid, e))?;
     let mut out = Vec::new();
     let mut addr = 0usize;
     // sections of one image share a file, so look its name up once

@@ -60,6 +60,15 @@ impl Error {
         matches!(self, Error::Denied { .. } | Error::Gone { .. })
     }
 
+    /// For errors not tied to an address, such as listing regions.
+    pub(crate) fn from_os_process(pid: i32, e: io::Error) -> Self {
+        match crate::sys::fatal(&e) {
+            Some(Fatal::Denied) => Error::Denied { pid },
+            Some(Fatal::Gone) => Error::Gone { pid },
+            None => Error::Io(e),
+        }
+    }
+
     pub(crate) fn from_os(pid: i32, addr: usize, e: io::Error) -> Self {
         match crate::sys::fatal(&e) {
             Some(Fatal::Denied) => Error::Denied { pid },
