@@ -1,5 +1,3 @@
-//! Scanning memory for values, patterns and pointers, and re-checking candidates.
-
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -8,26 +6,23 @@ use crate::pattern::Pattern;
 use crate::value::{Cand, Cond, ValueType};
 use crate::{Process, Region, find_module, sys};
 
-/// Bytes read per call while scanning or dumping, so huge regions don't need a huge buffer.
+/// Bytes per read, so huge regions don't need huge buffers.
 pub(crate) const CHUNK: usize = 1 << 20;
 
-/// Which memory a scan covers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Scope {
-    /// Readable and writable regions: where live values are, and much less to read.
+    /// Writable regions, where live values are.
     #[default]
     Writable,
-    /// Every readable region.
     All,
-    /// Every readable region inside this module's image.
+    /// Readable regions inside this module.
     Module(String),
 }
 
-/// How a scan walks memory.
 #[derive(Clone, Debug, Default)]
 pub struct ScanOptions {
     pub scope: Scope,
-    /// Bytes between candidate addresses; `None` means the value's own size (aligned values).
+    /// Bytes between candidates. `None` means the value's size.
     pub align: Option<usize>,
 }
 
@@ -43,9 +38,7 @@ impl ScanOptions {
     }
 }
 
-/// Reads [start, end) in CHUNK-sized pieces, calling `f(addr, bytes)` for each; returns bytes
-/// read. Stops early at the first unreadable byte; errors only if nothing at all could be read
-/// (`Error::Unreadable`), the process is out of reach, or `f` fails.
+/// Reads [start, end) in CHUNK pieces and returns the bytes read. Errors only if nothing could be read, the process is gone, or `f` fails.
 pub(crate) fn read_region(
     p: &Process,
     start: usize,
@@ -69,9 +62,7 @@ pub(crate) fn read_region(
     Ok(addr - start)
 }
 
-/// Like [`read_region`], but each piece also holds the `overlap` bytes after it, so a value or
-/// pattern that starts in one piece and ends in the next is still whole. `f(addr, bytes, starts)`
-/// should only report matches that start below `starts`.
+/// [`read_region`] with `overlap` extra bytes per piece, so nothing straddling two pieces is missed. `f` reports only matches starting below `starts`.
 fn read_windows(
     p: &Process,
     r: &Region,
@@ -97,7 +88,7 @@ fn read_windows(
 }
 
 impl Process {
-    /// The readable regions `scope` covers, clipped to the module for [`Scope::Module`].
+    /// Readable regions in `scope`, clipped to the module for [`Scope::Module`].
     pub fn scope_regions(&self, scope: &Scope) -> Result<Vec<Region>> {
         let regions = self.readable_regions()?;
         Ok(match scope {
@@ -119,8 +110,7 @@ impl Process {
         })
     }
 
-    /// Runs `f` on each region on all cores and concatenates the results in region order.
-    /// Unreadable regions are skipped; any other error stops the scan.
+    /// Runs `f` on each region in parallel and joins the results in region order. Skips unreadable regions.
     pub(crate) fn par_regions<T: Send>(
         &self,
         regions: &[Region],
@@ -161,8 +151,7 @@ impl Process {
         Ok(done.into_iter().flat_map(|(_, v)| v).collect())
     }
 
-    /// Every value of type `ty` matching `cond` (`Eq` or `Range`; the others need a previous
-    /// value, see [`Process::snapshot`]).
+    /// Values matching `cond`, which must be `Eq` or `Range`.
     pub fn scan(&self, ty: ValueType, cond: &Cond, opts: &ScanOptions) -> Result<Vec<Cand>> {
         cond.validate(ty)?;
         if cond.needs_old() {
@@ -188,14 +177,14 @@ impl Process {
         })
     }
 
-    /// Addresses where `pattern` occurs, at multiples of `opts.align` (default 1).
+    /// Addresses of `pattern`, at multiples of `opts.align` (default 1).
     pub fn find_pattern(&self, pattern: &Pattern, opts: &ScanOptions) -> Result<Vec<usize>> {
         let align = opts.align.unwrap_or(1).max(1);
         let regions = self.scope_regions(&opts.scope)?;
         self.par_regions(&regions, |r| {
             let mut hits = Vec::new();
             read_windows(self, r, pattern.len() - 1, |base, buf, starts| {
-                // region starts are page-aligned, so offsets that are multiples of align are too
+                // regions are page-aligned
                 hits.extend(
                     pattern
                         .find_all(buf, starts, align)
@@ -207,7 +196,7 @@ impl Process {
         })
     }
 
-    /// [`Process::find_pattern`] inside one module's image, such as a code signature.
+    /// [`Process::find_pattern`] within one module.
     pub fn find_signature(&self, module: &str, pattern: &Pattern) -> Result<Vec<usize>> {
         let opts = ScanOptions {
             scope: Scope::Module(module.to_owned()),
@@ -216,8 +205,7 @@ impl Process {
         self.find_pattern(pattern, &opts)
     }
 
-    /// The target of an x86-64 RIP-relative operand: the instruction at `insn` is `insn_len`
-    /// bytes long and holds a signed 32-bit displacement at `insn + disp_off`.
+    /// Target of the x86-64 RIP-relative operand at `insn + disp_off`, for an `insn_len`-byte instruction.
     pub fn rip_target(&self, insn: usize, disp_off: usize, insn_len: usize) -> Result<usize> {
         let disp = self.read::<i32>(insn + disp_off)? as isize;
         (insn + insn_len)
@@ -225,8 +213,7 @@ impl Process {
             .ok_or_else(|| Error::Overflow(format!("{insn:#x} + {insn_len} + {disp:#x}")))
     }
 
-    /// Pointer-aligned pointers into [target - max_off, target]: (where the pointer is, its
-    /// value).
+    /// Pointers into [target - max_off, target], as (location, value).
     pub fn refs(
         &self,
         target: usize,
@@ -254,8 +241,7 @@ impl Process {
         })
     }
 
-    /// Keeps candidates that are still readable and match `cond`, updated to their current
-    /// value. All candidates must have one type.
+    /// Candidates still readable and matching `cond`, with their current values.
     pub fn filter(&self, cands: Vec<Cand>, cond: &Cond) -> Result<Vec<Cand>> {
         let Some(ty) = cands.first().map(|(_, v)| v.ty()) else {
             return Ok(cands);
@@ -268,15 +254,14 @@ impl Process {
         let mut kept = Vec::new();
         let mut rest = &cands[..];
         while !rest.is_empty() {
-            // one syscall per batch on Linux (IOV_MAX remote iovecs); reading stops at the first
-            // unreadable one
+            // one syscall per batch on Linux, stopping at the first unreadable candidate
             let batch = &rest[..rest.len().min(1024)];
             let addrs: Vec<usize> = batch.iter().map(|&(a, _)| a).collect();
             let mut buf = vec![0u8; batch.len() * size];
             let n = match sys::read_batch(self.pid, &addrs, size, &mut buf) {
                 Ok(n) => n,
                 Err(e) => match Error::from_os(self.pid, addrs[0], e) {
-                    // fatal errors abort before the caller overwrites its candidates
+                    // abort before the caller overwrites its candidates
                     e if e.is_fatal() => return Err(e),
                     _ => 0, // the first candidate is unreadable
                 },
@@ -288,7 +273,7 @@ impl Process {
                     kept.push((addr, new));
                 }
             }
-            rest = &rest[(ok + 1).min(batch.len())..]; // skip the unreadable one, if any
+            rest = &rest[(ok + 1).min(batch.len())..]; // skip the unreadable one
         }
         Ok(kept)
     }

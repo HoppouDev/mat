@@ -1,5 +1,4 @@
-//! `mat` command line: argument parsing, the session file, and output formatting around the `mat`
-//! library, which does the memory reading. Only `mat write` changes a target (hard rule 1).
+//! The `mat` command line. Only `mat write` changes a target (hard rule 1).
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -16,9 +15,9 @@ use serde_json::{Value as Json, json};
 mod session;
 use session::{Session, new_snapshot_path, push_history, with_suffix};
 
-/// Above this many candidates an unknown-value scan stays a snapshot instead of a list.
+/// More candidates than this stay in the snapshot.
 const LIST_LIMIT: u64 = 100_000;
-/// At most this many candidates are printed after a scan or filter.
+/// Candidates printed after a scan or filter.
 const SHOW: usize = 20;
 
 #[derive(Parser)]
@@ -29,12 +28,12 @@ struct Cli {
     /// Print results as JSON
     #[arg(long, global = true)]
     json: bool,
-    /// Treat the target's pointers as this many bytes (4 or 8) instead of detecting it
+    /// Pointer size of the target in bytes (4 or 8), instead of detecting it
     #[arg(long, global = true)]
     ptr_size: Option<usize>,
 }
 
-/// A process id, or a process name (Linux: the command, executable or argv[0] file name).
+/// A pid or a process name.
 #[derive(Clone, Debug, PartialEq)]
 enum Target {
     Pid(i32),
@@ -51,22 +50,21 @@ impl FromStr for Target {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// List readable memory regions with their permissions
+    /// List readable regions with permissions
     Maps { target: Target },
-    /// List loaded modules (executables and libraries) with their address ranges
+    /// List loaded modules
     Modules { target: Target },
-    /// Hex-dump bytes at an address expression, or print typed values with --type
+    /// Hex-dump bytes at an address, or print values with --type
     Read {
         target: Target,
         addr: Expr,
-        /// Bytes to dump (default 64), or values to print with --type (default 1)
+        /// Bytes to dump (default 64), or values with --type (default 1)
         #[arg(short = 'n', long)]
         count: Option<usize>,
         #[arg(short, long)]
         r#type: Option<ValueType>,
     },
-    /// Write one value at an address expression; refused unless the target already has it
-    /// mapped writable
+    /// Write one value at an address (only to memory already mapped writable)
     Write {
         target: Target,
         addr: Expr,
@@ -75,19 +73,19 @@ enum Cmd {
         #[arg(short, long, default_value = "f32")]
         r#type: ValueType,
     },
-    /// Dump every readable region to one file of records: start u64 LE, len u64 LE, len bytes
+    /// Dump every readable region to one file
     Dump {
         target: Target,
         #[arg(short, long, default_value = "dump.bin")]
         out: PathBuf,
     },
-    /// Translate a byte offset in a dump file (e.g. from a hex editor) to the process address
+    /// Convert a byte offset in a dump file to the process address
     Offset {
         file: PathBuf,
         #[arg(value_parser = parse_num)]
         offset: usize,
     },
-    /// Start a session: find every value of a type that matches, or snapshot for an unknown value
+    /// Start a session with the matching values, or a snapshot for an unknown value
     Scan {
         target: Target,
         #[command(subcommand)]
@@ -100,7 +98,7 @@ enum Cmd {
         #[arg(short, long, default_value = "cands.txt", global = true)]
         cands: PathBuf,
     },
-    /// Re-read the session's candidates and keep those matching a condition
+    /// Keep the session's candidates that match a condition
     Filter {
         #[command(subcommand)]
         cond: FilterCond,
@@ -110,17 +108,17 @@ enum Cmd {
         #[arg(short, long, default_value = "cands.txt", global = true)]
         cands: PathBuf,
     },
-    /// Step the session back to before the last scan or filter
+    /// Undo the last scan or filter
     Undo {
         #[arg(short, long, default_value = "cands.txt")]
         cands: PathBuf,
     },
-    /// Show the session: process, value type and how many candidates are left
+    /// Show the session's process, type and candidate count
     Status {
         #[arg(short, long, default_value = "cands.txt")]
         cands: PathBuf,
     },
-    /// Find a byte pattern (`48 8B ?? 05`) or text in memory
+    /// Find a byte pattern such as `48 8B ?? 05`, or text
     Find {
         target: Target,
         /// Hex bytes with ?? wildcards, or text with --text/--utf16
@@ -134,7 +132,7 @@ enum Cmd {
         #[command(flatten)]
         args: ScanArgs,
     },
-    /// Find a code signature inside a module; print matches as module+offset
+    /// Find a code signature in a module
     Sig {
         target: Target,
         module: String,
@@ -144,8 +142,7 @@ enum Cmd {
         #[arg(long, value_parser = parse_rip)]
         rip: Option<(usize, usize)>,
     },
-    /// Print values at an address expression whenever they change, re-resolving pointers each
-    /// time (Ctrl-C to stop)
+    /// Print values at an address whenever they change, re-resolving pointers (Ctrl-C to stop)
     Watch {
         target: Target,
         addr: Expr,
@@ -156,7 +153,7 @@ enum Cmd {
         #[arg(long, default_value_t = 100)]
         interval_ms: u64,
     },
-    /// Find pointers to [addr - max-offset, addr]; ones inside a module (static) are listed first
+    /// Find pointers to [addr - max-offset, addr], static ones first
     Refs {
         target: Target,
         addr: Expr,
@@ -166,8 +163,7 @@ enum Cmd {
         #[arg(long)]
         all_regions: bool,
     },
-    /// Find pointer chains from static addresses to <addr> and save them, one per line; with
-    /// --verify, keep only the saved chains that still lead to <addr> (e.g. after a restart)
+    /// Find pointer chains from statics to <addr> and save them, or re-check them with --verify
     Ptrscan {
         target: Target,
         addr: Expr,
@@ -188,8 +184,7 @@ enum Cmd {
         #[arg(long)]
         verify: bool,
     },
-    /// Evaluate an address expression such as `[[module.dll+0x10]+0x8]+0x48`: print each pointer
-    /// it follows and the values at the result
+    /// Print each pointer an address expression follows, then the values at the result
     Resolve {
         target: Target,
         addr: Expr,
@@ -198,11 +193,10 @@ enum Cmd {
         #[arg(short, long, default_value = "f32")]
         r#type: ValueType,
     },
-    /// Print a shell completion script (bash, zsh, fish, elvish, powershell)
+    /// Print a shell completion script
     Completions { shell: clap_complete::Shell },
 }
 
-/// Where and how densely to scan.
 #[derive(Args, Clone)]
 struct ScanArgs {
     /// Scan every readable region, not only writable ones
@@ -211,7 +205,7 @@ struct ScanArgs {
     /// Scan only inside this module's image
     #[arg(long)]
     module: Option<String>,
-    /// Bytes between candidate addresses (default: the value's size; 1 finds unaligned values)
+    /// Bytes between candidates (default: the value size, 1 for unaligned values)
     #[arg(long)]
     align: Option<usize>,
     /// Match floats within this distance for `eq`
@@ -280,7 +274,6 @@ enum FilterCond {
     },
 }
 
-/// `eq` with a float tolerance becomes a range.
 fn eq_cond(ty: ValueType, value: &str, tolerance: Option<f64>) -> anyhow::Result<Cond> {
     let v = ty.parse(value)?;
     Ok(match tolerance {
@@ -310,7 +303,7 @@ impl FilterCond {
             FilterCond::Decreased => Cond::Decreased,
             FilterCond::Delta { delta } => {
                 let d = ty.parse(delta).ok().or_else(|| {
-                    // a negative delta for an unsigned type wraps, as the subtraction would
+                    // a negative delta wraps for unsigned types, as subtraction does
                     let neg: i128 = delta.parse().ok()?;
                     let bits = (neg as u64) & (u64::MAX >> (64 - 8 * ty.size()));
                     ty.parse(&bits.to_string()).ok()
@@ -321,7 +314,6 @@ impl FilterCond {
     }
 }
 
-/// Decimal or `0x` hex.
 fn parse_num(s: &str) -> Result<usize, std::num::ParseIntError> {
     match s.strip_prefix("0x") {
         Some(hex) => usize::from_str_radix(hex, 16),
@@ -334,7 +326,6 @@ fn parse_rip(s: &str) -> anyhow::Result<(usize, usize)> {
     Ok((parse_num(off)?, parse_num(len)?))
 }
 
-/// `module+0xoff` label for an address inside a module image.
 fn module_label(mods: &[Module], addr: usize) -> Option<String> {
     let (md, off) = mat::module_offset(mods, addr)?;
     Some(format!("{}+{off:#x}", md.name()))
@@ -372,7 +363,6 @@ fn hexdump(base: usize, data: &[u8]) {
     }
 }
 
-/// `count` values of type `ty` at `addr`; errors unless all are readable.
 fn read_values(
     p: &Process,
     addr: usize,
@@ -392,7 +382,7 @@ fn joined(vals: &[Value]) -> String {
     vals.join("  ")
 }
 
-/// JSON number for integers that fit, string otherwise; floats as numbers unless NaN/inf.
+/// A JSON number where it fits, else a string (NaN, inf).
 fn value_json(v: &Value) -> Json {
     serde_json::from_str(&v.to_string()).unwrap_or_else(|_| json!(v.to_string()))
 }
@@ -401,7 +391,7 @@ fn print_json(v: &Json) {
     println!("{}", serde_json::to_string_pretty(v).unwrap());
 }
 
-/// What a scan, filter or undo left: the first few candidates and the count.
+/// Prints the session's count and first candidates.
 fn report(s: &Session, path: &Path, json: bool) -> anyhow::Result<()> {
     let count = s.len()?;
     let shown = &s.cands[..s.cands.len().min(SHOW)];
@@ -430,7 +420,6 @@ fn report(s: &Session, path: &Path, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Shared options every command that opens a target needs.
 struct Ctx {
     json: bool,
     ptr_size: Option<usize>,
@@ -508,7 +497,7 @@ fn filter(ctx: &Ctx, cond: &FilterCond, tolerance: Option<f64>, path: &Path) -> 
                 File::create(&next).with_context(|| format!("creating {}", next.display()))?;
             let kept = p.filter_snapshot(s.ty, s.align, &cond, &mut input, &mut out)?;
             drop(out);
-            // the old snapshot stays: the previous session in the history still uses it
+            // the history still uses the old snapshot
             if kept <= LIST_LIMIT {
                 s.cands = mat::snapshot_cands(&mut File::open(&next)?, s.ty, s.align)?;
                 s.snapshot = None;
@@ -525,8 +514,7 @@ fn filter(ctx: &Ctx, cond: &FilterCond, tolerance: Option<f64>, path: &Path) -> 
     report(&s, path, ctx.json)
 }
 
-/// Prints the values whenever they (or whether the expression resolves) change. A pointer that
-/// is briefly null or freed is reported and retried; a lost process ends the watch.
+/// Prints values when they change. Unresolvable pointers are reported and retried.
 fn watch(
     p: &Process,
     expr: &Expr,
@@ -552,7 +540,7 @@ fn watch(
                 _ => format!("({e})"),
             },
         };
-        // compare the printed text, not floats, so a NaN doesn't count as a change every tick
+        // compare text so NaN doesn't count as a change
         if line != last {
             println!("{line}");
             last = line;

@@ -7,7 +7,7 @@ license-file.workspace = true
 
 # keep the binary named `mat` so existing commands and setcap'd installs keep working
 [[bin]]
-doc = false  # the library is also `mat`; documenting both would collide
+doc = false  # the library is also `mat`, so their docs would collide
 name = "mat"
 path = "src/main.rs"
 

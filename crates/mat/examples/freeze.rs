@@ -1,7 +1,4 @@
-//! Keeps writing one value to another process, re-resolving the address each time, until Ctrl-C.
-//! For a single write, `mat write` is enough; this shows the library calls behind it.
-//!
-//! `cargo run --example freeze -- <pid> '[module.dll+0x1234]+0x10' f32 100`
+//! Writes a value every 50 ms until Ctrl-C. `cargo run --example freeze -- <pid> '[module.dll+0x1234]+0x10' f32 100`
 
 use std::time::Duration;
 
@@ -18,7 +15,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let p = Process::open(pid)?;
     let mods = p.modules()?;
     loop {
-        // the write is refused unless the target already has the whole value mapped writable
         match p.resolve_with(&mods, &expr) {
             Ok(path) => p.write_bytes(*path.last().unwrap(), &value.to_bytes())?,
             Err(e) if e.is_fatal() => return Err(e.into()),

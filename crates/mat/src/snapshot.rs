@@ -1,9 +1,4 @@
-//! Unknown-initial-value scans: a snapshot in the dump format, narrowed by each filter.
-//!
-//! A snapshot file is a dump whose records are runs of consecutive candidate slots (`align` bytes
-//! apart) with their last values. The first snapshot holds whole regions, so every slot is a
-//! candidate; each [`Process::filter_snapshot`] writes only the runs that still match, which stays
-//! compact while there are millions of candidates.
+//! Unknown-value scans. A snapshot is a dump whose records are runs of candidate slots, so millions of candidates stay compact.
 
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
@@ -13,7 +8,7 @@ use crate::error::{Error, Result};
 use crate::scan::{CHUNK, ScanOptions};
 use crate::value::{Cand, Cond, ValueType};
 
-/// (file offset of the record's bytes, address, length) for each record of a dump.
+/// (body offset, address, length) of each record.
 fn records(f: &mut File) -> Result<Vec<(u64, usize, usize)>> {
     let size = f.metadata()?.len();
     let mut out = Vec::new();
@@ -35,12 +30,10 @@ fn records(f: &mut File) -> Result<Vec<(u64, usize, usize)>> {
     Ok(out)
 }
 
-/// Slot offsets in a record of `len` bytes.
 fn slots(len: usize, size: usize, align: usize) -> impl Iterator<Item = usize> {
     (0..len.saturating_sub(size - 1)).step_by(align)
 }
 
-/// A run of consecutive kept slots, written out as one record when it ends.
 struct Run {
     start: usize,
     next_slot: usize,
@@ -57,14 +50,12 @@ fn flush(run: &mut Option<Run>, out: &mut impl Write) -> Result<()> {
 }
 
 impl Process {
-    /// Saves the memory in `opts.scope` to `out` for an unknown-value scan; returns bytes saved.
+    /// Saves the memory in `opts.scope` for an unknown-value scan.
     pub fn snapshot(&self, opts: &ScanOptions, out: &mut File) -> Result<usize> {
         self.dump_regions(&self.scope_regions(&opts.scope)?, out)
     }
 
-    /// Compares every slot in the snapshot `input` with the target's current memory and writes
-    /// the slots matching `cond` (with their current values) to `out`; returns how many were
-    /// kept. Slots that became unreadable are dropped; a lost process aborts.
+    /// Writes the snapshot slots matching `cond` against current memory to `out`, with their current values. Returns how many were kept.
     pub fn filter_snapshot(
         &self,
         ty: ValueType,
@@ -134,7 +125,7 @@ impl Process {
     }
 }
 
-/// How many candidate slots a snapshot holds.
+/// Candidate slots in a snapshot.
 pub fn snapshot_len(input: &mut File, ty: ValueType, align: Option<usize>) -> Result<u64> {
     let size = ty.size();
     let align = ScanOptions {
@@ -148,7 +139,7 @@ pub fn snapshot_len(input: &mut File, ty: ValueType, align: Option<usize>) -> Re
         .sum())
 }
 
-/// The candidates in a snapshot, with their saved values.
+/// A snapshot's candidates with their saved values.
 pub fn snapshot_cands(input: &mut File, ty: ValueType, align: Option<usize>) -> Result<Vec<Cand>> {
     let size = ty.size();
     let align = ScanOptions {

@@ -1,4 +1,4 @@
-//! Tests read and write this test process's own memory only (see the hard rules).
+//! Tests touch only this process's own memory (hard rules).
 
 use std::fs::File;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -15,7 +15,7 @@ fn me() -> Process {
 fn own_pointer_width_and_start_time_are_detected() {
     assert_eq!(me().ptr_size(), size_of::<usize>());
     assert!(me().with_ptr_size(3).is_err());
-    // the same run gives the same start time; Windows can't tell yet (rule-gated)
+    // Windows can't tell yet (rule-gated)
     assert_eq!(me().start_time(), me().start_time());
     #[cfg(target_os = "linux")]
     assert!(me().start_time().is_some_and(|t| t > 0));
@@ -73,7 +73,7 @@ fn scan_and_filter_track_a_changing_value() {
     assert!(hits.iter().any(|&(a, _)| a == addr));
 
     unsafe { std::ptr::write_volatile(&mut *v, 5000.5) };
-    // unreadable candidates (first and mid-batch) are dropped, the rest still read
+    // unreadable candidates (first and mid-batch) are dropped
     let mixed = vec![
         (0x10, f(0.0)),
         (addr, f(0.0)),
@@ -105,7 +105,7 @@ fn scan_and_filter_track_a_changing_value() {
 fn every_value_type_is_found_aligned_and_unaligned() {
     let p = me();
     for ty in ValueType::ALL {
-        // a distinctive value of each type, written once aligned and once one byte off
+        // written once aligned and once one byte off
         let int = (0x75 + ty.size()).to_string();
         let v = ty
             .parse(if ty.is_float() { "-1234.5" } else { &int })
@@ -130,7 +130,7 @@ fn every_value_type_is_found_aligned_and_unaligned() {
                 "{ty} unaligned hit with default alignment"
             );
         }
-        // unaligned scans read every byte offset; two types cover the window overlap logic
+        // two types cover the unaligned window overlap
         if matches!(ty, ValueType::F32 | ValueType::I64) {
             assert!(found(Some(1)).contains(&(odd, v)), "{ty}");
         }
@@ -165,7 +165,6 @@ fn snapshot_filters_an_unknown_value() {
     let cands = snapshot_cands(&mut next, ty, None).unwrap();
     assert!(cands.contains(&(addr, Value::U32(0x5eed_1239))));
 
-    // a second round narrows by the exact change
     let mut out = File::create(&paths[2]).unwrap();
     unsafe { std::ptr::write_volatile(&mut *v, 0x5eed_1230) };
     p.filter_snapshot(ty, None, &Cond::Delta(Value::U32(0)), &mut next, &mut out)
@@ -178,7 +177,7 @@ fn snapshot_filters_an_unknown_value() {
     for path in &paths {
         std::fs::remove_file(path).unwrap();
     }
-    assert!(still.iter().all(|&(a, _)| a != addr)); // it changed, so Delta(0) dropped it
+    assert!(still.iter().all(|&(a, _)| a != addr)); // Delta(0) dropped it
     let cands2 = p.filter(cands, &delta).unwrap();
     assert!(cands2.contains(&(addr, Value::U32(0x5eed_1230))));
 }
@@ -203,8 +202,7 @@ fn patterns_and_signatures_are_found_in_own_memory() {
     assert!(sig.contains(&(MARKER.as_ptr() as usize)));
     assert!(p.find_signature("no-such-module", &pat).is_err());
 
-    // a hand-built `lea rax, [rip + disp]` (48 8D 05 <disp32>, 7 bytes) in the binary's own
-    // .data, so it is always within 2 GiB of MARKER
+    // `lea rax, [rip + disp]` in .data, always within 2 GiB of MARKER
     static INSN: [AtomicU8; 7] = [const { AtomicU8::new(0) }; 7];
     let base = INSN.as_ptr() as usize;
     let disp = i32::try_from(MARKER.as_ptr() as isize - (base as isize + 7)).unwrap();
@@ -217,7 +215,7 @@ fn patterns_and_signatures_are_found_in_own_memory() {
     assert_eq!(p.rip_target(base, 3, 7).unwrap(), MARKER.as_ptr() as usize);
 }
 
-// non-zero init puts this in .data (file-backed); zero init puts the other in .bss (anonymous)
+// non-zero init lands in .data, zero init in .bss
 pub(crate) static PTR_DATA: AtomicUsize = AtomicUsize::new(1);
 static PTR_BSS: AtomicUsize = AtomicUsize::new(0);
 
@@ -244,7 +242,6 @@ fn refs_and_expressions_find_static_pointers() {
         assert_eq!(md.name(), exe);
         assert_eq!(find_module(&mods, &exe).unwrap().base, md.base);
 
-        // the same pointer through a module-relative expression and through its text form
         let expr = Expr::parse(&format!("[\"{exe}\"+{off:#x}]+0x20")).unwrap();
         assert_eq!(p.resolve(&expr).unwrap(), vec![loc, field]);
         let chain = Expr::chain(Expr::Num(loc), &[0x20]);
@@ -263,8 +260,7 @@ fn pointer_scan_finds_static_chains_of_depth_one_and_two() {
     let p = me();
     let obj = Box::new([0u8; 0x40]);
     let target = obj.as_ptr() as usize + 0x20;
-    // depth 1: a static points at obj; depth 2: a static points at a heap block whose field +8
-    // points at obj
+    // depth 1: static -> obj. depth 2: static -> block, block+8 -> obj
     PTR_ONE.store(obj.as_ptr() as usize, Ordering::SeqCst);
     let block = Box::new([AtomicUsize::new(0), AtomicUsize::new(obj.as_ptr() as usize)]);
     PTR_TWO.store(block.as_ptr() as usize, Ordering::SeqCst);
@@ -290,8 +286,7 @@ fn pointer_scan_finds_static_chains_of_depth_one_and_two() {
     let texts: Vec<String> = paths.iter().map(Expr::to_string).collect();
     assert!(texts.contains(&one), "{one} not in {} paths", texts.len());
     assert!(texts.contains(&two), "{two} not in {} paths", texts.len());
-    // our chains really lead to the target (others may run through memory that tests running in
-    // parallel have changed since the scan), and shorter paths come first
+    // only our chains: parallel tests may change memory other chains go through
     for e in [&one, &two] {
         let e = Expr::parse(e).unwrap();
         assert_eq!(
@@ -314,7 +309,7 @@ fn mapped_data_file_is_not_a_module() {
     std::fs::write(&path, [0x42u8; 4096]).unwrap();
     let file = File::open(&path).unwrap();
     let len = NonZeroUsize::new(4096).unwrap();
-    // two separate mappings, like a data file mapped more than once
+    // mapped twice
     let maps: Vec<_> = (0..2)
         .map(|_| unsafe {
             mmap(
@@ -343,7 +338,7 @@ fn anonymous_mapping_after_a_module_is_not_part_of_it() {
     use nix::sys::mman::{MapFlags, ProtFlags, mmap_anonymous, munmap};
     use std::num::NonZeroUsize;
     let page = NonZeroUsize::new(4096).unwrap();
-    // like a heap arena that happens to land right after a library's last segment
+    // like a heap arena right after a library
     let (md_path, p) = me()
         .modules()
         .unwrap()
@@ -367,7 +362,7 @@ fn anonymous_mapping_after_a_module_is_not_part_of_it() {
     );
 }
 
-// what a user would write, with `mat::bytemuck` in place of `crate::bytemuck`
+// as users write it, with `mat::bytemuck`
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 #[bytemuck(crate = "crate::bytemuck")]
@@ -428,7 +423,7 @@ fn write_changes_one_value_in_place() {
     assert_eq!(p.read::<f32>(addr + 4).unwrap(), 1000.25);
 }
 
-/// Two read-write pages with the second made read-only, in this process; returns the base.
+/// Two RW pages, the second made read-only. Returns the base.
 #[cfg(target_os = "linux")]
 fn rw_then_ro_pages() -> usize {
     use nix::sys::mman::{MapFlags, ProtFlags, mmap_anonymous, mprotect};
@@ -483,7 +478,7 @@ fn write_refuses_read_only_and_unmapped_memory_without_partial_writes() {
     assert_eq!(p.read_bytes(base + 4096, 1).unwrap(), [0]);
 
     unmap_pages(base);
-    // not `base`: another test's thread may map memory there as soon as it is freed
+    // not `base`: other tests' threads may map it once freed
     let err = p.write_bytes(0x10, &[1]).unwrap_err();
     assert!(matches!(err, Error::NotMapped { addr: 0x10 }), "{err}");
 }
@@ -545,7 +540,7 @@ fn unreadable_process_is_an_error_not_zero_results() {
             return; // root can read pid 1
         }
     }
-    // on Windows there is no pid 1 (ids are multiples of 4), which must fail the same way
+    // Windows has no pid 1
     assert!(Process::open(1).unwrap_err().is_fatal());
     let p = Process {
         pid: 1,
@@ -569,7 +564,7 @@ fn find_by_name_skips_this_process_and_reports_misses() {
         Process::find("no-such-process-name"),
         Err(Error::NoProcess(_))
     ));
-    // the test binary is running, but `find` never returns the caller itself
+    // `find` never returns the caller
     assert!(matches!(
         Process::find(&exe_name()),
         Err(Error::NoProcess(_))

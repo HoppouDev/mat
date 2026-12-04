@@ -1,8 +1,4 @@
-//! Address expressions: `0x7f00`, `module.dll+0x10`, `[[module.dll+0x10]+0x8]+0x48`.
-//!
-//! `[x]` reads the pointer at `x` (as wide as the target's pointers), so a pointer chain is a
-//! nested expression. Module names may contain `+` and `-` (`libstdc++.so.6`): a `+`/`-` only ends
-//! a name when a number or `[` follows it. Quote names with spaces: `"my module.dll"+0x10`.
+//! Address expressions like `[[module.dll+0x10]+0x8]+0x48`. `[x]` reads the pointer at `x`. A `+` or `-` ends a module name only before a number or `[`, so `libstdc++.so.6` works. Quote names with spaces.
 
 use std::fmt;
 use std::str::FromStr;
@@ -13,9 +9,8 @@ use crate::{Module, Process, find_module};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
     Num(usize),
-    /// The base address of the loaded module with this file name (case-insensitive).
+    /// Base of the module with this file name, ignoring case.
     Module(String),
-    /// The pointer stored at the inner address.
     Deref(Box<Expr>),
     Add(Box<Expr>, Box<Expr>),
     Sub(Box<Expr>, Box<Expr>),
@@ -37,14 +32,13 @@ impl Expr {
         Ok(e)
     }
 
-    /// `start` followed by pointer offsets: `[[start]+o1]+o2`, the classic pointer-chain form.
+    /// `[[start]+o1]+o2` from `start` and offsets.
     pub fn chain(start: Expr, offsets: &[usize]) -> Self {
         offsets.iter().fold(start, |e, &off| {
             Expr::Add(Box::new(Expr::Deref(Box::new(e))), Box::new(Expr::Num(off)))
         })
     }
 
-    /// Whether resolving needs the target's module list.
     pub fn uses_modules(&self) -> bool {
         match self {
             Expr::Num(_) => false,
@@ -54,7 +48,7 @@ impl Expr {
         }
     }
 
-    /// Evaluates against `p`, pushing every address that is dereferenced onto `path`.
+    /// Pushes every dereferenced address onto `path`.
     pub(crate) fn eval(
         &self,
         p: &Process,
@@ -192,7 +186,7 @@ fn utf8(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-/// A decimal or `0x` hex number starting at `i` that ends at a token boundary, and that end.
+/// A number at `i` that ends at a token boundary, with its end.
 fn number_at(b: &[u8], i: usize) -> Option<(usize, usize)> {
     let (radix, digits) = match b.get(i..i + 2) {
         Some(b"0x" | b"0X") => (16, i + 2),

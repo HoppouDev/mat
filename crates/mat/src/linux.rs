@@ -1,5 +1,3 @@
-//! Linux backend: `process_vm_readv`/`process_vm_writev` and `/proc` reads.
-
 use std::io::{self, IoSlice, IoSliceMut};
 use std::path::Path;
 
@@ -46,7 +44,6 @@ pub fn regions(pid: i32) -> Result<Vec<Region>> {
         .collect())
 }
 
-/// Reads into `buf`; returns bytes read (short if the range crosses into unmapped memory).
 pub fn read(pid: i32, addr: usize, buf: &mut [u8]) -> io::Result<usize> {
     let len = buf.len();
     Ok(process_vm_readv(
@@ -56,8 +53,7 @@ pub fn read(pid: i32, addr: usize, buf: &mut [u8]) -> io::Result<usize> {
     )?)
 }
 
-/// Reads `size` bytes from each of `addrs` into `buf` in one syscall; returns bytes read, which
-/// stops at the first unreadable address.
+/// Reads `size` bytes at each of `addrs` in one syscall, stopping at the first unreadable one.
 pub fn read_batch(pid: i32, addrs: &[usize], size: usize, buf: &mut [u8]) -> io::Result<usize> {
     let remote: Vec<_> = addrs
         .iter()
@@ -70,8 +66,6 @@ pub fn read_batch(pid: i32, addrs: &[usize], size: usize, buf: &mut [u8]) -> io:
     )?)
 }
 
-/// Writes `data` at `addr`; `Process::write_bytes` has already checked the range is mapped
-/// writable.
 pub fn write(pid: i32, addr: usize, data: &[u8]) -> io::Result<usize> {
     Ok(process_vm_writev(
         Pid::from_raw(pid),
@@ -91,7 +85,7 @@ pub(crate) fn fatal(e: &io::Error) -> Option<Fatal> {
     }
 }
 
-/// When the process started, in clock ticks since boot; with the pid it identifies one run.
+/// Start time in clock ticks since boot.
 pub fn start_time(pid: i32) -> Option<u64> {
     Process::new(pid)
         .and_then(|p| p.stat())
@@ -99,14 +93,12 @@ pub fn start_time(pid: i32) -> Option<u64> {
         .map(|s| s.starttime)
 }
 
-/// File name of the process's executable, if `/proc/<pid>/exe` is readable.
 pub fn exe_name(pid: i32) -> Option<String> {
     let exe = Process::new(pid).and_then(|p| p.exe()).ok()?;
     Some(exe.file_name()?.to_string_lossy().into_owned())
 }
 
-/// Processes whose `comm`, executable name or `argv[0]` file name is `name` (ignoring case).
-/// `argv[0]` covers Windows programs under Wine, whose executable is the Wine loader.
+/// Pids whose comm, exe or `argv[0]` file name is `name`. `argv[0]` catches Wine programs.
 pub fn find_pids(name: &str) -> Result<Vec<i32>> {
     let base = |s: &str| s.rsplit(['/', '\\']).next().unwrap_or(s).to_owned();
     let all = procfs::process::all_processes().map_err(|e| Error::Io(io::Error::other(e)))?;
