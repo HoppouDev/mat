@@ -344,11 +344,17 @@ fn huge_numbers_fail_the_call_not_the_server() {
             "read_values",
             json!({"addresses": [at], "type": "u32", "count": 1u64 << 62}),
         ),
+        call(
+            4,
+            "pointer_scan",
+            json!({"address": at, "depth": 1u64 << 62, "max_offset": 0}),
+        ),
     ]);
     let (err, is_error) = output(&replies[0]);
     assert!(is_error && err.as_str().unwrap().contains("4096"), "{err}");
     assert!(!output(&replies[1]).1);
     assert!(output(&replies[2]).1);
+    assert!(!output(&replies[3]).1, "{}", output(&replies[3]).0);
 
     // a scan with more candidates than one page, then an offset at the very end of usize
     MANY.iter()
