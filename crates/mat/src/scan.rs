@@ -5,7 +5,7 @@ use crate::error::{Error, Result};
 use crate::pattern::Pattern;
 use crate::progress::{self, Progress, tick};
 use crate::value::{Cand, Cond, ValueType};
-use crate::{Process, Region, find_module};
+use crate::{Module, Process, Region, find_module};
 
 /// Bytes per read, so huge regions don't need huge buffers.
 pub(crate) const CHUNK: usize = 1 << 20;
@@ -160,24 +160,25 @@ impl Process {
 
     /// Readable regions in `scope`, clipped to the module for [`Scope::Module`].
     pub fn scope_regions(&self, scope: &Scope) -> Result<Vec<Region>> {
-        let regions = self.readable_regions()?;
-        Ok(match scope {
-            Scope::All => regions,
-            Scope::Writable => regions.into_iter().filter(|r| r.writable).collect(),
-            Scope::Module(name) => {
-                let mods = self.modules()?;
-                let md = find_module(&mods, name)?;
-                regions
-                    .into_iter()
-                    .filter(|r| r.start < md.end && md.base < r.end)
-                    .map(|r| Region {
-                        start: r.start.max(md.base),
-                        end: r.end.min(md.end),
-                        ..r
-                    })
-                    .collect()
-            }
-        })
+        match scope {
+            Scope::All => self.readable_regions(),
+            Scope::Writable => Ok((self.readable_regions()?.into_iter())
+                .filter(|r| r.writable)
+                .collect()),
+            Scope::Module(name) => self.module_regions(find_module(&self.modules()?, name)?),
+        }
+    }
+
+    /// Readable regions clipped to `md`'s image.
+    pub(crate) fn module_regions(&self, md: &Module) -> Result<Vec<Region>> {
+        Ok((self.readable_regions()?.into_iter())
+            .filter(|r| r.start < md.end && md.base < r.end)
+            .map(|r| Region {
+                start: r.start.max(md.base),
+                end: r.end.min(md.end),
+                ..r
+            })
+            .collect())
     }
 
     /// Runs `f` on each region in parallel and joins the results in region order. Skips unreadable regions.
@@ -260,11 +261,20 @@ impl Process {
                 "a pattern needs at least one fixed byte".into(),
             ));
         }
+        self.find_in(pattern, &self.scope_regions(&opts.scope)?, opts)
+    }
+
+    /// [`Process::find_pattern`] over regions the caller already has, ignoring `opts.scope`.
+    pub(crate) fn find_in(
+        &self,
+        pattern: &Pattern,
+        regions: &[Region],
+        opts: &ScanOptions,
+    ) -> Result<Vec<usize>> {
         let align = opts.align.unwrap_or(1).max(1);
-        let regions = self.scope_regions(&opts.scope)?;
         let found = AtomicUsize::new(0);
-        progress::start(opts.progress(), region_bytes(&regions));
-        let hits = self.par_regions(&regions, |r| {
+        progress::start(opts.progress(), region_bytes(regions));
+        let hits = self.par_regions(regions, |r| {
             let mut hits = Vec::new();
             read_windows(
                 self,

@@ -6,7 +6,7 @@ use crate::disasm::{MAX_INSN, absolute_address};
 use crate::error::{Error, Result};
 use crate::pattern::fits;
 use crate::progress::{self, Progress};
-use crate::scan::{ScanOptions, Scope, read_windows, region_bytes};
+use crate::scan::{ScanOptions, read_windows};
 use crate::{Module, Pattern, Process, Region};
 
 /// Longest signature for a code address, the usual signature-maker default.
@@ -82,14 +82,21 @@ impl Process {
         target: usize,
         progress: Option<&Progress>,
     ) -> Result<Vec<CodeRef>> {
+        self.sweep(&self.module_regions(module)?, target, progress)
+    }
+
+    /// [`Process::code_refs`] over a module's regions the caller already has.
+    fn sweep(
+        &self,
+        regions: &[Region],
+        target: usize,
+        progress: Option<&Progress>,
+    ) -> Result<Vec<CodeRef>> {
         let bitness = self.bitness()?;
-        let regions: Vec<Region> = (self.scope_regions(&Scope::Module(module.name()))?)
-            .into_iter()
-            .filter(|r| r.executable)
-            .collect();
-        progress::start(progress, region_bytes(&regions));
+        let regions: Vec<&Region> = regions.iter().filter(|r| r.executable).collect();
+        progress::start(progress, regions.iter().map(|r| r.end - r.start).sum());
         let (mut refs, mut insn) = (Vec::new(), Instruction::default());
-        for r in &regions {
+        for r in regions {
             let mut next = r.start;
             let swept = read_windows(self, r, MAX_INSN - 1, progress, |base, buf, starts| {
                 // instructions continue across pieces, and a hole restarts them at the next readable byte
@@ -130,6 +137,25 @@ impl Process {
         anchor: usize,
         max_len: usize,
     ) -> Result<Pattern> {
+        let mods = self.modules()?;
+        self.grow(
+            module,
+            &mods,
+            &self.module_regions(module)?,
+            anchor,
+            max_len,
+        )
+    }
+
+    /// [`Process::make_signature`] with the module list and the module's regions loaded once by the caller.
+    fn grow(
+        &self,
+        module: &Module,
+        mods: &[Module],
+        regions: &[Region],
+        anchor: usize,
+        max_len: usize,
+    ) -> Result<Pattern> {
         let bitness = self.bitness()?;
         if !(module.base..module.end).contains(&anchor) {
             return Err(Error::Invalid(format!(
@@ -137,11 +163,9 @@ impl Process {
                 module.name()
             )));
         }
-        let mods = self.modules()?;
         let (mut bytes, runs) = self.read_runs(anchor, max_len + MAX_INSN)?;
         bytes.truncate(runs.first().filter(|r| r.0 == 0).map_or(0, |r| r.1));
         let opts = ScanOptions {
-            scope: Scope::Module(module.name()),
             align: Some(1),
             ..Default::default()
         };
@@ -158,13 +182,13 @@ impl Process {
                 break;
             }
             let co = decoder.get_constant_offsets(&insn);
-            pattern.0.extend(mask(&insn, &co, &bytes[at..end], &mods));
+            pattern.0.extend(mask(&insn, &co, &bytes[at..end], mods));
             if pattern.len() < MIN_SEARCH {
                 continue;
             }
             // one pass over the module, then only the earlier matches are checked again
             let found = match matches.take() {
-                None => self.find_pattern(&pattern, &opts)?,
+                None => self.find_in(&pattern, regions, &opts)?,
                 Some(prev) => self.narrow(prev, &pattern.0[..end], at)?,
             };
             if found == [anchor] {
@@ -202,19 +226,22 @@ impl Process {
         addr: usize,
         progress: Option<&Progress>,
     ) -> Result<Vec<Signature>> {
-        let code = (self.readable_regions()?.iter())
+        // loaded once and shared by the sweep, every signature and the checks
+        let mods = self.modules()?;
+        let regions = self.module_regions(module)?;
+        let code = (regions.iter())
             .find(|r| (r.start..r.end).contains(&addr))
             .is_some_and(|r| r.executable);
         let mut sigs = Vec::new();
         if code {
-            let pattern = self.make_signature(module, addr, CODE_SIG_LEN)?;
+            let pattern = self.grow(module, &mods, &regions, addr, CODE_SIG_LEN)?;
             sigs.push(Signature {
                 pattern,
                 anchor: addr,
                 resolve: Resolve::Here,
             });
         } else {
-            let refs = self.code_refs(module, addr, progress)?;
+            let refs = self.sweep(&regions, addr, progress)?;
             if refs.is_empty() {
                 return Err(Error::Invalid(format!(
                     "no code in {} names {addr:#x}",
@@ -222,7 +249,7 @@ impl Process {
                 )));
             }
             for r in refs.iter().take(MAX_REFS) {
-                match self.make_signature(module, r.insn, REF_SIG_LEN) {
+                match self.grow(module, &mods, &regions, r.insn, REF_SIG_LEN) {
                     Ok(pattern) => sigs.push(Signature {
                         pattern,
                         anchor: r.insn,
@@ -235,10 +262,13 @@ impl Process {
             sigs.sort_by_key(|s| s.pattern.len());
             sigs.truncate(KEEP);
         }
-        let name = module.name();
+        let exact = ScanOptions {
+            align: Some(1),
+            ..Default::default()
+        };
         let mut verified = Vec::new();
         for s in sigs {
-            let only_anchor = self.find_signature(&name, &s.pattern)? == [s.anchor];
+            let only_anchor = self.find_in(&s.pattern, &regions, &exact)? == [s.anchor];
             // one unreadable anchor drops only its own signature
             let leads_back = match self.resolve_match(s.anchor, s.resolve) {
                 Ok(to) => to == addr,
