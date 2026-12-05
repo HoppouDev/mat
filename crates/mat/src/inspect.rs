@@ -1,7 +1,7 @@
 //! Guesses what each pointer-sized slot of memory holds, for exploring structs.
 
 use crate::error::Result;
-use crate::{Process, Region};
+use crate::{Module, Process, Region, module_label};
 
 /// What a pointer-sized slot most likely holds. Callers decode the slot from the bytes [`Process::inspect`] returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +16,26 @@ pub enum Guess {
     Floats,
     /// Anything else, best read as integers.
     Ints,
+}
+
+impl Guess {
+    /// `slot` as this guess reads it, such as `-> module.dll+0x10` or `f32 1.5, 2`.
+    pub fn describe(self, slot: &[u8], mods: &[Module]) -> String {
+        let halves = |f: fn([u8; 4]) -> String| {
+            let parts: Vec<String> = slot.as_chunks::<4>().0.iter().map(|&b| f(b)).collect();
+            parts.join(", ")
+        };
+        match self {
+            Guess::Unreadable => "unreadable".into(),
+            Guess::Pointer(to) => match module_label(mods, to) {
+                Some(label) => format!("-> {label}"),
+                None => format!("-> {to:#x}"),
+            },
+            Guess::Text => format!("{:?}", String::from_utf8_lossy(slot).trim_end_matches('\0')),
+            Guess::Floats => format!("f32 {}", halves(|b| f32::from_ne_bytes(b).to_string())),
+            Guess::Ints => format!("i32 {}", halves(|b| i32::from_ne_bytes(b).to_string())),
+        }
+    }
 }
 
 impl Process {
