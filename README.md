@@ -56,6 +56,8 @@ mat filter delta -1
 ```
 
 Sessions live in `cands.txt` (`-c` to choose another file).
+Long scans log their progress to stderr each second.
+A first scan stops at 10 million hits, so start a value that is everywhere (such as `0`) with `unknown` and narrow it with `filter`.
 A session refuses to continue if the process restarted and its pid was reused.
 
 ## Making the address stable

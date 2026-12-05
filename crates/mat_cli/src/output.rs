@@ -1,8 +1,11 @@
 //! Printing results as text or as JSON.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::Duration;
 
-use mat::{Module, Region, Value};
+use mat::{Module, Progress, Region, Value};
 use serde_json::{Value as Json, json};
 
 use crate::session::Session;
@@ -59,6 +62,27 @@ pub fn value_json(v: &Value) -> Json {
 
 pub fn print_json(v: &Json) {
     println!("{}", serde_json::to_string_pretty(v).unwrap());
+}
+
+/// Runs `f` with a progress that is logged to stderr each second until `f` returns.
+pub fn with_progress<T>(f: impl FnOnce(Arc<Progress>) -> T) -> T {
+    let progress = Arc::new(Progress::default());
+    let (done, finished) = channel::<()>();
+    std::thread::scope(|s| {
+        let shown = &progress;
+        s.spawn(move || {
+            while let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(Duration::from_secs(1))
+            {
+                let (done, total) = (shown.done(), shown.total());
+                if let Some(pct) = (done * 100).checked_div(total) {
+                    tracing::info!("{pct}%");
+                }
+            }
+        });
+        let out = f(Arc::clone(&progress));
+        drop(done);
+        out
+    })
 }
 
 /// Prints the session's count and first candidates.

@@ -49,6 +49,13 @@ pub enum Error {
     BadDump(String),
     #[error("{0} is not supported on this platform")]
     Unsupported(&'static str),
+    #[error("cancelled")]
+    Cancelled,
+    /// More hits than `ScanOptions::limit`.
+    #[error(
+        "more than {limit} hits, so take a snapshot (`scan … unknown`) and narrow it with `filter`, or scan a smaller scope"
+    )]
+    TooMany { limit: usize },
     /// A local file error, not a problem with the target.
     #[error(transparent)]
     Io(#[from] io::Error),

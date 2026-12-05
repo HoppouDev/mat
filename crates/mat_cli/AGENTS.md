@@ -36,6 +36,8 @@ Wherever an address is taken, it is an address expression such as `0x7f00`, `mod
 `--ptr-size 4|8` overrides the detected pointer width.
 Scans cover writable memory by default; `--all-regions` adds read-only memory and `--module <name>` limits a scan to one module.
 `--align 1` finds values that are not aligned to their size; `--tolerance` turns `eq` on floats into a range.
+`scan`, `filter`, `dump`, `find`, `refs` and `ptrscan` log their progress to stderr each second when they run longer than that.
+A first scan stops at 10 000 000 hits with a message to use `unknown` and `filter` instead.
 
 ## Session file
 

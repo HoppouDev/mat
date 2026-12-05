@@ -5,12 +5,12 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use clap::CommandFactory;
-use mat::{Cond, Expr, Pattern, Process, PtrScanOptions, Scope, Value, ValueType};
+use mat::{Cond, Expr, Pattern, Process, PtrScanOptions, ScanOptions, Scope, Value, ValueType};
 use serde_json::{Value as Json, json};
 
 use crate::args::{Cli, FilterCond, ScanArgs, ScanCond, Target, eq_cond};
 use crate::output::{
-    SHOW, hex, hexdump, joined, module_label, perms, print_json, report, value_json,
+    SHOW, hex, hexdump, joined, module_label, perms, print_json, report, value_json, with_progress,
 };
 use crate::session::{self, Session, new_snapshot_path, push_history, with_suffix};
 
@@ -152,7 +152,15 @@ pub fn write(
 
 pub fn dump(ctx: &Ctx, target: &Target, out: &Path) -> anyhow::Result<()> {
     let mut file = File::create(out).with_context(|| format!("creating {}", out.display()))?;
-    let total = ctx.open(target)?.dump(&mut file)?;
+    let p = ctx.open(target)?;
+    let total = with_progress(|progress| {
+        let opts = ScanOptions {
+            scope: Scope::All,
+            progress: Some(progress),
+            ..Default::default()
+        };
+        p.dump(&opts, &mut file)
+    })?;
     tracing::info!("dumped {total} bytes to {}", out.display());
     Ok(())
 }
@@ -172,7 +180,6 @@ pub fn scan(
     path: &Path,
 ) -> anyhow::Result<()> {
     let p = ctx.open(target)?;
-    let opts = args.options();
     let mut s = Session {
         pid: p.pid(),
         start: p.start_time(),
@@ -189,16 +196,21 @@ pub fn scan(
         }),
         ScanCond::Unknown => None,
     };
-    match cond {
-        Some(cond) => s.cands = p.scan(ty, &cond, &opts)?,
-        None => {
-            let snap = new_snapshot_path(path);
-            let mut file =
-                File::create(&snap).with_context(|| format!("creating {}", snap.display()))?;
-            p.snapshot(&opts, &mut file)?;
-            s.snapshot = Some(snap);
+    with_progress(|progress| -> anyhow::Result<()> {
+        let mut opts = args.options();
+        opts.progress = Some(progress);
+        match cond {
+            Some(cond) => s.cands = p.scan(ty, &cond, &opts)?,
+            None => {
+                let snap = new_snapshot_path(path);
+                let mut file =
+                    File::create(&snap).with_context(|| format!("creating {}", snap.display()))?;
+                p.dump(&opts, &mut file)?;
+                s.snapshot = Some(snap);
+            }
         }
-    }
+        Ok(())
+    })?;
     push_history(path)?;
     s.save(path)?;
     report(&s, path, ctx.json)
@@ -222,7 +234,14 @@ pub fn filter(
                 File::open(&snap).with_context(|| format!("opening {}", snap.display()))?;
             let mut out =
                 File::create(&next).with_context(|| format!("creating {}", next.display()))?;
-            let kept = p.filter_snapshot(s.ty, s.align, &cond, &mut input, &mut out)?;
+            let kept = with_progress(|progress| {
+                let opts = ScanOptions {
+                    align: s.align,
+                    progress: Some(progress),
+                    ..Default::default()
+                };
+                p.filter_snapshot(s.ty, &opts, &cond, &mut input, &mut out)
+            })?;
             drop(out);
             // the history still uses the old snapshot
             if kept <= LIST_LIMIT {
@@ -265,7 +284,11 @@ pub fn find(
     };
     let p = ctx.open(target)?;
     let mods = p.modules()?;
-    let hits = p.find_pattern(&pattern, &args.options())?;
+    let hits = with_progress(|progress| {
+        let mut opts = args.options();
+        opts.progress = Some(progress);
+        p.find_pattern(&pattern, &opts)
+    })?;
     let label = |a| module_label(&mods, a);
     if ctx.json {
         let rows: Vec<Json> = hits
@@ -373,13 +396,19 @@ pub fn refs(
     let p = ctx.open(target)?;
     let addr = *p.resolve(addr)?.last().unwrap();
     let mods = p.modules()?;
-    let scope = if all_regions {
-        Scope::All
-    } else {
-        Scope::Writable
-    };
-    let mut hits: Vec<_> = p
-        .refs(addr, max_offset, &scope)?
+    let found = with_progress(|progress| {
+        let opts = ScanOptions {
+            scope: if all_regions {
+                Scope::All
+            } else {
+                Scope::Writable
+            },
+            progress: Some(progress),
+            ..Default::default()
+        };
+        p.refs(addr, max_offset, &opts)
+    })?;
+    let mut hits: Vec<_> = found
         .into_iter()
         .map(|(loc, ptr)| (module_label(&mods, loc), loc, ptr))
         .collect();
@@ -442,17 +471,20 @@ pub fn ptrscan(ctx: &Ctx, target: &Target, addr: &Expr, a: &PtrscanArgs) -> anyh
         tracing::info!("{} of {before} chains still lead to {addr:#x}", kept.len());
         kept
     } else {
-        let opts = PtrScanOptions {
-            depth: a.depth,
-            max_offset: a.max_offset,
-            limit: a.limit,
-            scope: if a.all_regions {
-                Scope::All
-            } else {
-                Scope::Writable
-            },
-        };
-        let paths = p.pointer_scan(addr, &opts)?;
+        let paths = with_progress(|progress| {
+            let opts = PtrScanOptions {
+                depth: a.depth,
+                max_offset: a.max_offset,
+                limit: a.limit,
+                scope: if a.all_regions {
+                    Scope::All
+                } else {
+                    Scope::Writable
+                },
+                progress: Some(progress),
+            };
+            p.pointer_scan(addr, &opts)
+        })?;
         tracing::info!("{} chains to {addr:#x}", paths.len());
         paths
     };

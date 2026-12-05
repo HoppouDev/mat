@@ -1,8 +1,9 @@
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::error::{Error, Result};
 use crate::pattern::Pattern;
+use crate::progress::{self, Progress, tick};
 use crate::value::{Cand, Cond, ValueType};
 use crate::{Process, Region, find_module, sys};
 
@@ -19,14 +20,46 @@ pub enum Scope {
     Module(String),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ScanOptions {
     pub scope: Scope,
     /// Bytes between candidates. `None` means the value's size.
     pub align: Option<usize>,
+    /// Most hits a scan, pattern search or refs may return before failing with [`Error::TooMany`].
+    pub limit: usize,
+    /// Counts bytes read and lets another thread cancel.
+    pub progress: Option<Arc<Progress>>,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        ScanOptions {
+            scope: Scope::Writable,
+            align: None,
+            limit: 10_000_000,
+            progress: None,
+        }
+    }
+}
+
+/// Fails once more than `limit` hits were found across all threads.
+fn count_hits(found: &AtomicUsize, n: usize, limit: usize) -> Result<()> {
+    if found.fetch_add(n, Ordering::Relaxed) + n > limit {
+        return Err(Error::TooMany { limit });
+    }
+    Ok(())
+}
+
+/// Total bytes in `regions`.
+pub(crate) fn region_bytes(regions: &[Region]) -> usize {
+    regions.iter().map(|r| r.end - r.start).sum()
 }
 
 impl ScanOptions {
+    pub(crate) fn progress(&self) -> Option<&Progress> {
+        self.progress.as_deref()
+    }
+
     pub(crate) fn align_for(&self, size: usize) -> Result<usize> {
         let align = self.align.unwrap_or(size);
         if align == 0 || align > size {
@@ -40,13 +73,11 @@ impl ScanOptions {
 
 const PAGE: usize = 0x1000;
 
+/// Bytes read, and the readable (from, to) offsets in them.
+pub(crate) type Runs = (Vec<u8>, Vec<(usize, usize)>);
+
 /// Reads `len` bytes at `addr` and returns them with the readable (from, to) offsets. A hole (memory freed or protected since the regions were listed) is read around page by page. With `first`, an unreadable first page fails the whole read, so a region like [vvar] is skipped after two syscalls.
-pub(crate) fn read_chunk(
-    p: &Process,
-    addr: usize,
-    len: usize,
-    first: bool,
-) -> Result<(Vec<u8>, Vec<(usize, usize)>)> {
+pub(crate) fn read_chunk(p: &Process, addr: usize, len: usize, first: bool) -> Result<Runs> {
     // Windows fails the whole read if any page is unreadable, so only the first page decides
     let mut failed = match p.read_bytes(addr, len) {
         Ok(b) if b.len() == len => return Ok((b, vec![(0, len)])),
@@ -77,11 +108,12 @@ pub(crate) fn read_chunk(
     Ok((buf, ok))
 }
 
-/// Reads [start, end) in CHUNK pieces, calling `f` for each readable run, and returns the bytes read. Errors only if the first byte is unreadable, the process is gone, or `f` fails.
+/// Reads [start, end) in CHUNK pieces, calling `f` for each readable run, and returns the bytes read. Errors only if the first byte is unreadable, the process is gone, `progress` was cancelled or `f` fails.
 pub(crate) fn read_region(
     p: &Process,
     start: usize,
     end: usize,
+    progress: Option<&Progress>,
     mut f: impl FnMut(usize, &[u8]) -> Result<()>,
 ) -> Result<usize> {
     let (mut addr, mut total) = (start, 0);
@@ -92,6 +124,7 @@ pub(crate) fn read_region(
             f(addr + from, &buf[from..to])?;
             total += to - from;
         }
+        tick(progress, len)?;
         addr += len;
     }
     Ok(total)
@@ -102,7 +135,8 @@ fn read_windows(
     p: &Process,
     r: &Region,
     overlap: usize,
-    mut f: impl FnMut(usize, &[u8], usize),
+    progress: Option<&Progress>,
+    mut f: impl FnMut(usize, &[u8], usize) -> Result<()>,
 ) -> Result<()> {
     let mut addr = r.start;
     while addr < r.end {
@@ -110,8 +144,9 @@ fn read_windows(
         let len = (step + overlap).min(r.end - addr);
         let (buf, ok) = read_chunk(p, addr, len, addr == r.start)?;
         for (from, to) in ok.into_iter().filter(|&(from, _)| from < step) {
-            f(addr + from, &buf[from..to], (step - from).min(to - from));
+            f(addr + from, &buf[from..to], (step - from).min(to - from))?;
         }
+        tick(progress, step)?;
         addr += step;
     }
     Ok(())
@@ -191,9 +226,12 @@ impl Process {
         }
         let (size, align) = (ty.size(), opts.align_for(ty.size())?);
         let regions = self.scope_regions(&opts.scope)?;
-        self.par_regions(&regions, |r| {
+        let found = AtomicUsize::new(0);
+        progress::start(opts.progress(), region_bytes(&regions));
+        let hits = self.par_regions(&regions, |r| {
             let mut hits = Vec::new();
-            read_windows(self, r, size - 1, |base, buf, starts| {
+            read_windows(self, r, size - 1, opts.progress(), |base, buf, starts| {
+                let before = hits.len();
                 let mut i = 0;
                 while i < starts && i + size <= buf.len() {
                     let v = ty.decode(&buf[i..]);
@@ -202,9 +240,12 @@ impl Process {
                     }
                     i += align;
                 }
+                count_hits(&found, hits.len() - before, opts.limit)
             })?;
             Ok(hits)
-        })
+        })?;
+        progress::finish(opts.progress());
+        Ok(hits)
     }
 
     /// Addresses of `pattern`, at multiples of `opts.align` (default 1).
@@ -216,19 +257,31 @@ impl Process {
         }
         let align = opts.align.unwrap_or(1).max(1);
         let regions = self.scope_regions(&opts.scope)?;
-        self.par_regions(&regions, |r| {
+        let found = AtomicUsize::new(0);
+        progress::start(opts.progress(), region_bytes(&regions));
+        let hits = self.par_regions(&regions, |r| {
             let mut hits = Vec::new();
-            read_windows(self, r, pattern.len() - 1, |base, buf, starts| {
-                // regions are page-aligned
-                hits.extend(
-                    pattern
-                        .find_all(buf, starts, align)
-                        .into_iter()
-                        .map(|i| base + i),
-                );
-            })?;
+            read_windows(
+                self,
+                r,
+                pattern.len() - 1,
+                opts.progress(),
+                |base, buf, starts| {
+                    // regions are page-aligned
+                    let before = hits.len();
+                    hits.extend(
+                        pattern
+                            .find_all(buf, starts, align)
+                            .into_iter()
+                            .map(|i| base + i),
+                    );
+                    count_hits(&found, hits.len() - before, opts.limit)
+                },
+            )?;
             Ok(hits)
-        })
+        })?;
+        progress::finish(opts.progress());
+        Ok(hits)
     }
 
     /// [`Process::find_pattern`] within one module.
@@ -236,6 +289,7 @@ impl Process {
         let opts = ScanOptions {
             scope: Scope::Module(module.to_owned()),
             align: Some(1),
+            ..Default::default()
         };
         self.find_pattern(pattern, &opts)
     }
@@ -248,19 +302,22 @@ impl Process {
             .ok_or_else(|| Error::Overflow(format!("{insn:#x} + {insn_len} + {disp:#x}")))
     }
 
-    /// Pointers into [target - max_off, target], as (location, value).
+    /// Pointers in `opts.scope` into [target - max_off, target], as (location, value).
     pub fn refs(
         &self,
         target: usize,
         max_off: usize,
-        scope: &Scope,
+        opts: &ScanOptions,
     ) -> Result<Vec<(usize, usize)>> {
         let lo = target.saturating_sub(max_off);
         let size = self.ptr_size;
-        let regions = self.scope_regions(scope)?;
-        self.par_regions(&regions, |r| {
+        let regions = self.scope_regions(&opts.scope)?;
+        let found = AtomicUsize::new(0);
+        progress::start(opts.progress(), region_bytes(&regions));
+        let hits = self.par_regions(&regions, |r| {
             let mut hits = Vec::new();
-            read_region(self, r.start, r.end, |base, buf| {
+            read_region(self, r.start, r.end, opts.progress(), |base, buf| {
+                let before = hits.len();
                 for (i, b) in buf.chunks_exact(size).enumerate() {
                     let v = match size {
                         4 => u32::from_ne_bytes(b.try_into().unwrap()) as usize,
@@ -270,10 +327,12 @@ impl Process {
                         hits.push((base + i * size, v));
                     }
                 }
-                Ok(())
+                count_hits(&found, hits.len() - before, opts.limit)
             })?;
             Ok(hits)
-        })
+        })?;
+        progress::finish(opts.progress());
+        Ok(hits)
     }
 
     /// Candidates still readable and matching `cond`, with their current values.

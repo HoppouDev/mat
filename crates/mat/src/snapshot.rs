@@ -5,6 +5,7 @@ use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 
 use crate::Process;
 use crate::error::{Error, Result};
+use crate::progress::{self, tick};
 use crate::scan::{CHUNK, ScanOptions, read_chunk};
 use crate::value::{Cand, Cond, ValueType};
 
@@ -50,31 +51,24 @@ fn flush(run: &mut Option<Run>, out: &mut impl Write) -> Result<()> {
 }
 
 impl Process {
-    /// Saves the memory in `opts.scope` for an unknown-value scan.
-    pub fn snapshot(&self, opts: &ScanOptions, out: &mut File) -> Result<usize> {
-        self.dump_regions(&self.scope_regions(&opts.scope)?, out)
-    }
-
-    /// Writes the snapshot slots matching `cond` against current memory to `out`, with their current values. Returns how many were kept.
+    /// Writes the snapshot slots matching `cond` against current memory to `out`, with their current values. Returns how many were kept. Uses `opts.align` and `opts.progress`, since the snapshot already fixes the scope.
     pub fn filter_snapshot(
         &self,
         ty: ValueType,
-        align: Option<usize>,
+        opts: &ScanOptions,
         cond: &Cond,
         input: &mut File,
         out: &mut File,
     ) -> Result<u64> {
         cond.validate(ty)?;
         let size = ty.size();
-        let align = ScanOptions {
-            align,
-            ..Default::default()
-        }
-        .align_for(size)?;
+        let align = opts.align_for(size)?;
+        let recs = records(input)?;
+        progress::start(opts.progress(), recs.iter().map(|&(_, _, len)| len).sum());
         let mut w = BufWriter::new(out);
         let mut kept = 0u64;
         let mut old = Vec::new();
-        for (body, start, len) in records(input)? {
+        for (body, start, len) in recs {
             let mut run = None;
             let mut off = 0;
             while off + size <= len {
@@ -113,11 +107,13 @@ impl Process {
                     }
                     s += align;
                 }
+                tick(opts.progress(), s)?;
                 off += s;
             }
             flush(&mut run, &mut w)?;
         }
         w.flush()?;
+        progress::finish(opts.progress());
         Ok(kept)
     }
 }

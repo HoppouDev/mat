@@ -2,8 +2,11 @@
 
 use std::collections::HashSet;
 
-use crate::error::Result;
-use crate::scan::{Scope, read_region};
+use std::sync::Arc;
+
+use crate::error::{Error, Result};
+use crate::progress::{self, Progress};
+use crate::scan::{Scope, read_region, region_bytes};
 use crate::{Expr, Process, module_offset};
 
 #[derive(Clone, Debug)]
@@ -15,6 +18,8 @@ pub struct PtrScanOptions {
     /// Where pointers may be stored. Statics live in writable `.data`/`.bss`.
     pub scope: Scope,
     pub limit: usize,
+    /// Counts bytes read and lets another thread cancel, which keeps the chains found so far.
+    pub progress: Option<Arc<Progress>>,
 }
 
 impl Default for PtrScanOptions {
@@ -24,6 +29,7 @@ impl Default for PtrScanOptions {
             max_offset: 0x1000,
             scope: Scope::Writable,
             limit: 10_000,
+            progress: None,
         }
     }
 }
@@ -36,8 +42,22 @@ struct Node {
 }
 
 impl Process {
-    /// Chains from module-relative statics to `target`, shortest first. Each level is one pass over memory that keeps only pointers landing near the frontier, so memory use follows the search, not the number of pointers in the target.
+    /// Chains from module-relative statics to `target`, shortest first. Each level is one pass over memory that keeps only pointers landing near the frontier, so memory use follows the search, not the number of pointers in the target. A cancelled scan returns the chains found so far.
     pub fn pointer_scan(&self, target: usize, opts: &PtrScanOptions) -> Result<Vec<Expr>> {
+        let mut paths = Vec::new();
+        match self.pointer_scan_into(target, opts, &mut paths) {
+            Ok(()) | Err(Error::Cancelled) => Ok(paths),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn pointer_scan_into(
+        &self,
+        target: usize,
+        opts: &PtrScanOptions,
+        paths: &mut Vec<Expr>,
+    ) -> Result<()> {
+        let progress = opts.progress.as_deref();
         let mods = self.modules()?;
         let regions = self.scope_regions(&opts.scope)?;
         let size = self.ptr_size;
@@ -48,7 +68,7 @@ impl Process {
         }];
         let mut frontier = vec![0];
         let mut seen = HashSet::from([target]);
-        let mut paths = Vec::new();
+        progress::start(progress, region_bytes(&regions) * opts.depth);
         for _ in 0..opts.depth {
             if frontier.is_empty() {
                 break;
@@ -60,7 +80,7 @@ impl Process {
             let (lowest, highest) = (keys[0].0, keys[keys.len() - 1].0);
             let hits = self.par_regions(&regions, |r| {
                 let mut hits = Vec::new();
-                read_region(self, r.start, r.end, |base, buf| {
+                read_region(self, r.start, r.end, progress, |base, buf| {
                     for (i, b) in buf.chunks_exact(size).enumerate() {
                         let v = match size {
                             4 => u32::from_ne_bytes(b.try_into().unwrap()) as usize,
@@ -98,7 +118,8 @@ impl Process {
                     Some((md, off)) => {
                         paths.push(chain(&nodes, id, md.name(), off));
                         if paths.len() >= opts.limit {
-                            return Ok(paths);
+                            progress::finish(progress);
+                            return Ok(());
                         }
                     }
                     None => next.push(id),
@@ -106,7 +127,8 @@ impl Process {
             }
             frontier = next;
         }
-        Ok(paths)
+        progress::finish(progress);
+        Ok(())
     }
 }
 
