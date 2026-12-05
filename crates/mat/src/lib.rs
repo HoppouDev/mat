@@ -14,6 +14,8 @@ mod procs;
 mod progress;
 mod ptrscan;
 mod scan;
+#[cfg(feature = "disasm")]
+mod signature;
 mod snapshot;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -38,6 +40,8 @@ pub use procs::{ProcessInfo, processes};
 pub use progress::Progress;
 pub use ptrscan::PtrScanOptions;
 pub use scan::{Runs, ScanOptions, Scope};
+#[cfg(feature = "disasm")]
+pub use signature::{CODE_SIG_LEN, CodeRef, REF_SIG_LEN, Resolve, Signature};
 pub use snapshot::{snapshot_cands, snapshot_len};
 pub use value::{Cand, Cond, Value, ValueType};
 
@@ -209,13 +213,23 @@ impl Process {
 
     /// The value of `ty` at each of `addrs`, `None` where unreadable. One syscall per 1024 addresses on Linux. Only fatal errors fail.
     pub fn read_values(&self, addrs: &[usize], ty: ValueType) -> Result<Vec<Option<Value>>> {
-        const BATCH: usize = 1024;
-        let size = ty.size();
         let mut out = Vec::with_capacity(addrs.len());
+        self.read_each(addrs, ty.size(), |_, b| out.push(b.map(|b| ty.decode(b))))?;
+        Ok(out)
+    }
+
+    /// Reads `size` bytes at each of `addrs` in order and passes each index with its bytes, `None` where unreadable. One syscall per 1024 addresses on Linux. Only fatal errors fail.
+    pub(crate) fn read_each(
+        &self,
+        addrs: &[usize],
+        size: usize,
+        mut f: impl FnMut(usize, Option<&[u8]>),
+    ) -> Result<()> {
+        const BATCH: usize = 1024;
         let mut buf = vec![0u8; addrs.len().min(BATCH) * size];
-        let mut rest = addrs;
-        while !rest.is_empty() {
-            let batch = &rest[..rest.len().min(BATCH)];
+        let mut done = 0;
+        while done < addrs.len() {
+            let batch = &addrs[done..addrs.len().min(done + BATCH)];
             let bytes = &mut buf[..batch.len() * size];
             let n = match sys::read_batch(self.pid, batch, size, bytes) {
                 Ok(n) => n,
@@ -226,17 +240,15 @@ impl Process {
             };
             // a partial read can split one element at a page boundary, so a partly read one counts as unreadable
             let ok = n / size;
-            out.extend(
-                bytes[..ok * size]
-                    .chunks_exact(size)
-                    .map(|b| Some(ty.decode(b))),
-            );
-            if ok < batch.len() {
-                out.push(None);
+            for (i, b) in bytes[..ok * size].chunks_exact(size).enumerate() {
+                f(done + i, Some(b));
             }
-            rest = &rest[(ok + 1).min(batch.len())..];
+            if ok < batch.len() {
+                f(done + ok, None);
+            }
+            done += (ok + 1).min(batch.len());
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Writes `data` at `addr` only if the whole range is already mapped writable, so nothing is half-written and no page protection changes.

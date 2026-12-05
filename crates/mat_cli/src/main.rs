@@ -9,6 +9,7 @@ mod session;
 
 use args::{Cli, Cmd};
 use commands::{Ctx, PtrscanArgs};
+use mat::Resolve;
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -72,7 +73,23 @@ fn main() -> anyhow::Result<()> {
             module,
             pattern,
             rip,
-        } => commands::sig(&ctx, target, module, pattern, *rip),
+            abs,
+        } => {
+            let how = match (rip, abs) {
+                (Some((field, len)), _) => Resolve::Rip {
+                    field: *field,
+                    len: *len,
+                },
+                (_, Some(field)) => Resolve::Abs { field: *field },
+                _ => Resolve::Here,
+            };
+            commands::sig(&ctx, target, module, pattern, how)
+        }
+        Cmd::Makesig {
+            target,
+            addr,
+            module,
+        } => commands::makesig(&ctx, target, addr, module.as_deref()),
         Cmd::Watch {
             target,
             addr,

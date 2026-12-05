@@ -27,6 +27,23 @@ pub enum Target {
     Name(String),
 }
 
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Target::Pid(pid) => write!(f, "{pid}"),
+            Target::Name(name) => f.write_str(&shell_word(name)),
+        }
+    }
+}
+
+/// `s` quoted for a shell when it has spaces or quotes.
+pub fn shell_word(s: &str) -> String {
+    match s.contains(|c: char| c.is_whitespace() || c == '\'' || c == '"') {
+        true => format!("'{}'", s.replace('\'', r"'\''")),
+        false => s.to_owned(),
+    }
+}
+
 impl FromStr for Target {
     type Err = std::convert::Infallible;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -146,6 +163,17 @@ pub enum Cmd {
         /// Also resolve a RIP-relative operand: <displacement offset>,<instruction length>
         #[arg(long, value_parser = parse_rip)]
         rip: Option<(usize, usize)>,
+        /// Also resolve the absolute address stored at this offset (32-bit code)
+        #[arg(long, value_parser = parse_num, conflicts_with = "rip")]
+        abs: Option<usize>,
+    },
+    /// Make verified signatures for a code address, or for a static through the code that uses it
+    Makesig {
+        target: Target,
+        addr: Expr,
+        /// Module whose code to search (default: the module containing addr)
+        #[arg(long)]
+        module: Option<String>,
     },
     /// Print values at addresses whenever they change, re-resolving pointers (Ctrl-C to stop)
     Watch {
@@ -373,6 +401,13 @@ mod tests {
         let write = Cli::try_parse_from(["mat", "write", "app", "0x10", "-5", "-t", "i32"]);
         assert!(matches!(write.unwrap().cmd, Cmd::Write { value, .. } if value == "-5"));
         assert_eq!("4242".parse::<Target>().unwrap(), Target::Pid(4242));
+        assert_eq!(Target::Name("my app".into()).to_string(), "'my app'");
+        let sig = Cli::try_parse_from(["mat", "sig", "1", "m.dll", "8B 05", "--abs", "2"]);
+        assert!(matches!(sig.unwrap().cmd, Cmd::Sig { abs: Some(2), .. }));
+        let both = [
+            "mat", "sig", "1", "m.dll", "8B", "--abs", "2", "--rip", "2,6",
+        ];
+        assert!(Cli::try_parse_from(both).is_err());
         let watch = Cli::try_parse_from(["mat", "watch", "app", "0x10", "[0x20]+8", "-t", "i32"]);
         assert!(matches!(watch.unwrap().cmd, Cmd::Watch { addr, .. } if addr.len() == 2));
         assert!(Cli::try_parse_from(["mat", "watch", "app"]).is_err());

@@ -1,0 +1,305 @@
+//! Unique code signatures, grown one whole instruction at a time with address-bearing bytes wildcarded, as common signature makers do.
+
+use iced_x86::{Code, ConstantOffsets, Decoder, DecoderOptions, Instruction, OpKind};
+
+use crate::disasm::{MAX_INSN, absolute_address};
+use crate::error::{Error, Result};
+use crate::pattern::fits;
+use crate::progress::{self, Progress};
+use crate::scan::{ScanOptions, Scope, read_windows, region_bytes};
+use crate::{Module, Pattern, Process, Region};
+
+/// Longest signature for a code address, the usual signature-maker default.
+pub const CODE_SIG_LEN: usize = 100;
+/// Longest signature at a reference to a data address, the usual signature-maker default.
+pub const REF_SIG_LEN: usize = 250;
+/// Patterns shorter than this rarely match once, so they are not searched for.
+const MIN_SEARCH: usize = 5;
+/// References tried for a data address.
+const MAX_REFS: usize = 10;
+/// Signatures returned for a data address.
+const KEEP: usize = 3;
+
+/// How a signature's match leads to the address it was made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolve {
+    /// The match is the address.
+    Here,
+    /// The RIP-relative displacement at match + `field`, counted from match + `len` (`mat sig --rip field,len`).
+    Rip { field: usize, len: usize },
+    /// The absolute address stored at match + `field` (`mat sig --abs field`).
+    Abs { field: usize },
+}
+
+/// A verified signature: its pattern matches only at `anchor` in its module and `resolve` leads back to the address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signature {
+    pub pattern: Pattern,
+    pub anchor: usize,
+    pub resolve: Resolve,
+}
+
+/// An instruction that names an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeRef {
+    pub insn: usize,
+    pub len: usize,
+    /// Offset of the address field in the instruction.
+    pub field: usize,
+    /// A RIP-relative displacement, else an absolute address.
+    pub rip: bool,
+}
+
+impl CodeRef {
+    pub fn resolve(&self) -> Resolve {
+        match self.rip {
+            true => Resolve::Rip {
+                field: self.field,
+                len: self.len,
+            },
+            false => Resolve::Abs { field: self.field },
+        }
+    }
+}
+
+impl Process {
+    /// The address a signature match at `at` leads to.
+    pub fn resolve_match(&self, at: usize, how: Resolve) -> Result<usize> {
+        match how {
+            Resolve::Here => Ok(at),
+            Resolve::Rip { field, len } => self.rip_target(at, field, len),
+            Resolve::Abs { field } => self.read_ptr(at + field),
+        }
+    }
+
+    /// Instructions in `module`'s executable regions that name `target`. A linear sweep, so data placed in code can hide or fake a reference.
+    pub fn code_refs(
+        &self,
+        module: &Module,
+        target: usize,
+        progress: Option<&Progress>,
+    ) -> Result<Vec<CodeRef>> {
+        let bitness = self.bitness()?;
+        let regions: Vec<Region> = (self.scope_regions(&Scope::Module(module.name()))?)
+            .into_iter()
+            .filter(|r| r.executable)
+            .collect();
+        progress::start(progress, region_bytes(&regions));
+        let (mut refs, mut insn) = (Vec::new(), Instruction::default());
+        for r in &regions {
+            let mut next = r.start;
+            let swept = read_windows(self, r, MAX_INSN - 1, progress, |base, buf, starts| {
+                // instructions continue across pieces, and a hole restarts them at the next readable byte
+                next = next.max(base);
+                let skip = next - base;
+                if skip >= starts {
+                    return Ok(());
+                }
+                let mut decoder =
+                    Decoder::with_ip(bitness, &buf[skip..], next as u64, DecoderOptions::NONE);
+                while skip + decoder.position() < starts && decoder.can_decode() {
+                    let before = decoder.position();
+                    decoder.decode_out(&mut insn);
+                    if decoder.position() == before {
+                        break;
+                    }
+                    if !insn.is_invalid() {
+                        let co = decoder.get_constant_offsets(&insn);
+                        refs.extend(reference(&insn, &co, target, bitness));
+                    }
+                }
+                next += decoder.position();
+                Ok(())
+            });
+            match swept {
+                Err(Error::Unreadable { .. }) => {}
+                r => r?,
+            }
+        }
+        progress::finish(progress);
+        Ok(refs)
+    }
+
+    /// The shortest whole-instruction pattern from `anchor` that matches only there in `module`, at most `max_len` bytes.
+    pub fn make_signature(
+        &self,
+        module: &Module,
+        anchor: usize,
+        max_len: usize,
+    ) -> Result<Pattern> {
+        let bitness = self.bitness()?;
+        let mods = self.modules()?;
+        let (mut bytes, runs) = self.read_runs(anchor, max_len + MAX_INSN)?;
+        bytes.truncate(runs.first().filter(|r| r.0 == 0).map_or(0, |r| r.1));
+        let opts = ScanOptions {
+            scope: Scope::Module(module.name()),
+            align: Some(1),
+            ..Default::default()
+        };
+        let mut decoder = Decoder::with_ip(bitness, &bytes, anchor as u64, DecoderOptions::NONE);
+        let mut insn = Instruction::default();
+        let mut pattern = Pattern(Vec::new());
+        let mut matches: Option<Vec<usize>> = None;
+        while decoder.can_decode() {
+            let at = decoder.position();
+            decoder.decode_out(&mut insn);
+            // int3 is padding, and the bytes after it belong to another function
+            let end = at + insn.len();
+            if insn.is_invalid() || insn.code() == Code::Int3 || end > max_len {
+                break;
+            }
+            let co = decoder.get_constant_offsets(&insn);
+            pattern.0.extend(mask(&insn, &co, &bytes[at..end], &mods));
+            if pattern.len() < MIN_SEARCH {
+                continue;
+            }
+            // one pass over the module, then only the earlier matches are checked again
+            let found = match matches.take() {
+                None => self.find_pattern(&pattern, &opts)?,
+                Some(prev) => self.narrow(prev, &pattern.0[..end], at)?,
+            };
+            if found == [anchor] {
+                return Ok(pattern);
+            }
+            if !found.contains(&anchor) {
+                return Err(Error::Invalid(format!(
+                    "{anchor:#x} changed while its signature was made"
+                )));
+            }
+            matches = Some(found);
+        }
+        Err(Error::NotUnique {
+            addr: anchor,
+            max_len,
+        })
+    }
+
+    /// The matches whose bytes from `from` on still fit `mask[from..]`.
+    fn narrow(&self, matches: Vec<usize>, mask: &[Option<u8>], from: usize) -> Result<Vec<usize>> {
+        let addrs: Vec<usize> = matches.iter().map(|m| m + from).collect();
+        let mut keep = vec![false; matches.len()];
+        self.read_each(&addrs, mask.len() - from, |i, b| {
+            keep[i] = b.is_some_and(|b| fits(&mask[from..], b));
+        })?;
+        Ok((matches.into_iter().zip(keep))
+            .filter_map(|(m, k)| k.then_some(m))
+            .collect())
+    }
+
+    /// Verified signatures for `addr`: one at it when it is code, else at its references in `module`, shortest first.
+    pub fn signatures(
+        &self,
+        module: &Module,
+        addr: usize,
+        progress: Option<&Progress>,
+    ) -> Result<Vec<Signature>> {
+        let code = (self.readable_regions()?.iter())
+            .find(|r| (r.start..r.end).contains(&addr))
+            .is_some_and(|r| r.executable);
+        let mut sigs = Vec::new();
+        if code {
+            let pattern = self.make_signature(module, addr, CODE_SIG_LEN)?;
+            sigs.push(Signature {
+                pattern,
+                anchor: addr,
+                resolve: Resolve::Here,
+            });
+        } else {
+            let refs = self.code_refs(module, addr, progress)?;
+            if refs.is_empty() {
+                return Err(Error::Invalid(format!(
+                    "no code in {} names {addr:#x}",
+                    module.name()
+                )));
+            }
+            for r in refs.iter().take(MAX_REFS) {
+                match self.make_signature(module, r.insn, REF_SIG_LEN) {
+                    Ok(pattern) => sigs.push(Signature {
+                        pattern,
+                        anchor: r.insn,
+                        resolve: r.resolve(),
+                    }),
+                    Err(Error::NotUnique { .. }) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            sigs.sort_by_key(|s| s.pattern.len());
+            sigs.truncate(KEEP);
+        }
+        let name = module.name();
+        let mut verified = Vec::new();
+        for s in sigs {
+            let only_anchor = self.find_signature(&name, &s.pattern)? == [s.anchor];
+            if only_anchor && self.resolve_match(s.anchor, s.resolve)? == addr {
+                verified.push(s);
+            }
+        }
+        if verified.is_empty() {
+            return Err(Error::NotUnique {
+                addr,
+                max_len: if code { CODE_SIG_LEN } else { REF_SIG_LEN },
+            });
+        }
+        Ok(verified)
+    }
+}
+
+/// The reference to `target` that `insn` makes, if any.
+fn reference(
+    insn: &Instruction,
+    co: &ConstantOffsets,
+    target: usize,
+    bitness: u32,
+) -> Option<CodeRef> {
+    let at = |field, rip| CodeRef {
+        insn: insn.ip() as usize,
+        len: insn.len(),
+        field,
+        rip,
+    };
+    if bitness == 64 {
+        let rip =
+            insn.is_ip_rel_memory_operand() && insn.ip_rel_memory_address() as usize == target;
+        return (rip && co.has_displacement()).then(|| at(co.displacement_offset(), true));
+    }
+    if absolute_address(insn) == Some(target) && co.has_displacement() {
+        return Some(at(co.displacement_offset(), false));
+    }
+    let imm = (0..insn.op_count()).any(|i| {
+        matches!(
+            insn.op_kind(i),
+            OpKind::Immediate32 | OpKind::Immediate32to64
+        ) && insn.immediate(i) as usize == target
+    });
+    (imm && co.immediate_size() == 4).then(|| at(co.immediate_offset(), false))
+}
+
+/// `bytes` of one instruction with its displacement, its branch offset and any immediate that points into a module as wildcards.
+pub(crate) fn mask(
+    insn: &Instruction,
+    co: &ConstantOffsets,
+    bytes: &[u8],
+    mods: &[Module],
+) -> Vec<Option<u8>> {
+    let mut out: Vec<Option<u8>> = bytes.iter().map(|&b| Some(b)).collect();
+    if co.has_displacement() {
+        let off = co.displacement_offset();
+        out[off..off + co.displacement_size()].fill(None);
+    }
+    if co.has_immediate() {
+        let (off, size) = (co.immediate_offset(), co.immediate_size());
+        let branch = matches!(
+            insn.op0_kind(),
+            OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
+        );
+        // an absolute address changes when base relocation loads the module elsewhere
+        let mut value = [0u8; 8];
+        value[..size].copy_from_slice(&bytes[off..off + size]);
+        let value = u64::from_le_bytes(value) as usize;
+        let address = size >= 4 && mods.iter().any(|m| (m.base..m.end).contains(&value));
+        if branch || address {
+            out[off..off + size].fill(None);
+        }
+    }
+    out
+}

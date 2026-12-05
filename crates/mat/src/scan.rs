@@ -131,7 +131,7 @@ pub(crate) fn read_region(
 }
 
 /// [`read_region`] with `overlap` extra bytes per piece, so nothing straddling two pieces is missed. `f` reports only matches starting below `starts`.
-fn read_windows(
+pub(crate) fn read_windows(
     p: &Process,
     r: &Region,
     overlap: usize,

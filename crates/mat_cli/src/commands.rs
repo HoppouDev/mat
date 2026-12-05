@@ -6,11 +6,12 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use clap::CommandFactory;
 use mat::{
-    Cond, Expr, Guess, Pattern, Process, PtrScanOptions, ScanOptions, Scope, Value, ValueType,
+    Cond, Expr, Guess, Pattern, Process, PtrScanOptions, Resolve, ScanOptions, Scope, Value,
+    ValueType,
 };
 use serde_json::{Value as Json, json};
 
-use crate::args::{Cli, FilterCond, ScanArgs, ScanCond, Target, eq_cond};
+use crate::args::{Cli, FilterCond, ScanArgs, ScanCond, Target, eq_cond, shell_word};
 use crate::output::{
     SHOW, describe, hex, hexdump, joined, module_label, perms, print_json, readable, report,
     value_json, with_progress,
@@ -400,17 +401,18 @@ pub fn sig(
     target: &Target,
     module: &str,
     pattern: &Pattern,
-    rip: Option<(usize, usize)>,
+    how: Resolve,
 ) -> anyhow::Result<()> {
     let p = ctx.open(target)?;
     let mods = p.modules()?;
     let hits = p.find_signature(module, pattern)?;
     let mut rows = Vec::new();
     for &addr in &hits {
-        let target = rip
-            .map(|(off, len)| p.rip_target(addr, off, len))
-            .transpose()?;
-        rows.push((addr, target));
+        let to = match how {
+            Resolve::Here => None,
+            how => Some(p.resolve_match(addr, how)?),
+        };
+        rows.push((addr, to));
     }
     if ctx.json {
         let rows: Vec<Json> = rows
@@ -422,9 +424,9 @@ pub fn sig(
             .collect();
         print_json(&json!(rows));
     } else {
-        for &(addr, target) in &rows {
+        for &(addr, to) in &rows {
             let label = module_label(&mods, addr).unwrap_or_default();
-            match target {
+            match to {
                 Some(t) => {
                     let tl = module_label(&mods, t).unwrap_or_default();
                     println!("{label}  {addr:#014x} -> {t:#014x}  {tl}");
@@ -435,6 +437,50 @@ pub fn sig(
     }
     if hits.len() != 1 {
         tracing::warn!("{} matches; a signature should match once", hits.len());
+    }
+    Ok(())
+}
+
+/// Prints verified signatures with the `mat sig` command that finds the address again.
+pub fn makesig(
+    ctx: &Ctx,
+    target: &Target,
+    addr: &Expr,
+    module: Option<&str>,
+) -> anyhow::Result<()> {
+    let p = ctx.open(target)?;
+    let at = *p.resolve(addr)?.last().unwrap();
+    let mods = p.modules()?;
+    let md = match module {
+        Some(name) => mat::find_module(&mods, name)?,
+        None => mat::module_offset(&mods, at)
+            .map(|(md, _)| md)
+            .with_context(|| format!("{at:#x} is not inside a module, so pass --module"))?,
+    };
+    let sigs = with_progress(|progress| p.signatures(md, at, Some(&progress)))?;
+    let name = shell_word(&md.name());
+    let rows = sigs.iter().map(|s| {
+        let flag = match s.resolve {
+            Resolve::Here => String::new(),
+            Resolve::Rip { field, len } => format!(" --rip {field},{len}"),
+            Resolve::Abs { field } => format!(" --abs {field}"),
+        };
+        let command = format!("mat sig {target} {name} \"{}\"{flag}", s.pattern);
+        (s, command)
+    });
+    if ctx.json {
+        let rows: Vec<Json> = rows
+            .map(|(s, command)| {
+                json!({"anchor": hex(s.anchor), "anchor_module": module_label(&mods, s.anchor),
+                       "pattern": s.pattern.to_string(), "command": command})
+            })
+            .collect();
+        print_json(&json!(rows));
+        return Ok(());
+    }
+    for (s, command) in rows {
+        let label = module_label(&mods, s.anchor).unwrap_or_else(|| hex(s.anchor));
+        println!("{label}  {}\n  {command}", s.pattern);
     }
     Ok(())
 }

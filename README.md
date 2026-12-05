@@ -77,11 +77,18 @@ mat watch app '[module.dll+0x1234]+0x10' '[module.dll+0x1234]+0x14' -t i32   # s
 Address expressions work everywhere an address is taken: `0x7f00`, `module.dll+0x10`, and `[x]` to read the pointer at `x`.
 `mat resolve app '<expr>'` prints each pointer the expression follows.
 
-Code signatures survive rebuilds of the target better than offsets:
+Code signatures survive rebuilds of the target better than offsets.
+`mat makesig` makes them for a chain's static root from the code that uses it, and prints the `mat sig` command that finds the static again:
 
 ```bash
-mat sig app module.dll "48 8B 05 ?? ?? ?? ??" --rip 3,7
+mat makesig app module.dll+0x1234         # a static: signatures at the code that names it
+mat sig app module.dll "48 8B 05 ?? ?? ?? ?? 48 85 C0" --rip 3,7
+mat disasm app module.dll+0x5678 -n 10    # read the code around a reference
 ```
+
+Signatures wildcard displacements, branch offsets and addresses, and grow one instruction at a time until they match only once in the module (at most 100 bytes for code, 250 at a reference).
+Every printed signature was checked to match once and lead back to the address.
+32-bit code names statics by absolute address, so its signatures use `--abs <offset>` instead of `--rip`.
 
 ## Other commands
 
