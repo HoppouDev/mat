@@ -163,11 +163,6 @@ pub fn list() -> Vec<Json> {
     ]
 }
 
-/// Whether a tool named `name` exists.
-pub fn exists(name: &str) -> bool {
-    list().iter().any(|t| t["name"] == name)
-}
-
 fn tool(name: &str, description: &str, props: Json, required: &[&str]) -> Json {
     json!({
         "name": name,
@@ -210,14 +205,14 @@ fn bytes(default: usize) -> Json {
 }
 
 impl Tools {
-    /// Runs tool `name`. Long operations count into `progress`, which a client can cancel.
+    /// Runs tool `name`, or gives `None` when there is no such tool. Long operations count into `progress`, which a client can cancel.
     pub fn call(
         &mut self,
         name: &str,
         args: &Json,
         progress: &Arc<Progress>,
-    ) -> anyhow::Result<Json> {
-        match name {
+    ) -> Option<anyhow::Result<Json>> {
+        Some(match name {
             "list_processes" => list_processes(args),
             "list_modules" => list_modules(args),
             "list_regions" => list_regions(args),
@@ -225,61 +220,69 @@ impl Tools {
             "read_values" => read_values(args),
             "resolve" => resolve(args),
             "inspect" => inspect(args),
-            "scan_start" => {
-                let p = open(args)?;
-                let ty = value_type(args)?;
-                let opts = ScanOptions {
-                    scope: scope_of(args),
-                    align: args["align"].as_u64().map(|a| a as usize),
-                    progress: Some(Arc::clone(progress)),
-                    ..Default::default()
-                };
-                let cond = condition(args, ty, true)?;
-                step_json(self.search.start(&p, ty, cond, &opts)?)
-            }
-            "scan_filter" => {
-                let ty = self.search.current()?.ty;
-                let cond = condition(args, ty, false)?.context("a filter needs a condition")?;
-                step_json(self.search.filter(&cond, progress)?)
-            }
-            "scan_undo" => step_json(self.search.undo()?),
-            "scan_results" => scan_results(self.search.current()?, args),
+            "scan_start" => self.scan_start(args, progress),
+            "scan_filter" => self.scan_filter(args, progress),
+            "scan_undo" => self.search.undo().and_then(step_json),
+            "scan_results" => (self.search.current()).and_then(|s| scan_results(s, args)),
             "find" => find(args, progress),
+            "find_refs" => find_refs(args, progress),
+            "pointer_scan" => self.pointer_scan(args, progress),
+            "pointer_verify" => self.pointer_verify(args),
             "disassemble" => disassemble(args),
             "find_code_refs" => find_code_refs(args, progress),
             "make_signature" => make_signature(args, progress),
-            "find_refs" => find_refs(args, progress),
-            "pointer_scan" => {
-                let p = open(args)?;
-                let at = address(&p, args, "address")?;
-                let opts = PtrScanOptions {
-                    depth: number(args, "depth", 4)?,
-                    max_offset: number(args, "max_offset", 0x1000)?,
-                    limit: number(args, "max_chains", 10_000)?,
-                    scope: scope_of(args),
-                    progress: Some(Arc::clone(progress)),
-                };
-                self.chains = p.pointer_scan(at, &opts)?;
-                chains_json(&self.chains, self.chains.len(), args)
-            }
-            "pointer_verify" => {
-                let p = open(args)?;
-                let at = address(&p, args, "address")?;
-                if let Some(given) = args["chains"].as_array() {
-                    self.chains = (given.iter())
-                        .map(|c| expr(c.as_str().context("each chain must be a string")?))
-                        .collect::<anyhow::Result<_>>()?;
-                }
-                let before = self.chains.len();
-                let mut mods = Vec::new();
-                self.chains.retain(|c| {
-                    p.resolve_cached(&mut mods, c)
-                        .is_ok_and(|path| path.last() == Some(&at))
-                });
-                chains_json(&self.chains, before, args)
-            }
-            _ => bail!("no tool {name}"),
+            _ => return None,
+        })
+    }
+
+    fn scan_start(&mut self, args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
+        let p = open(args)?;
+        let ty = value_type(args)?;
+        let opts = ScanOptions {
+            scope: scope_of(args),
+            align: args["align"].as_u64().map(|a| a as usize),
+            progress: Some(Arc::clone(progress)),
+            ..Default::default()
+        };
+        let cond = condition(args, ty, true)?;
+        step_json(self.search.start(&p, ty, cond, &opts)?)
+    }
+
+    fn scan_filter(&mut self, args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
+        let ty = self.search.current()?.ty;
+        let cond = condition(args, ty, false)?.context("a filter needs a condition")?;
+        step_json(self.search.filter(&cond, progress)?)
+    }
+
+    fn pointer_scan(&mut self, args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
+        let p = open(args)?;
+        let at = address(&p, args, "address")?;
+        let opts = PtrScanOptions {
+            depth: number(args, "depth", 4)?,
+            max_offset: number(args, "max_offset", 0x1000)?,
+            limit: number(args, "max_chains", 10_000)?,
+            scope: scope_of(args),
+            progress: Some(Arc::clone(progress)),
+        };
+        self.chains = p.pointer_scan(at, &opts)?;
+        chains_json(&self.chains, self.chains.len(), args)
+    }
+
+    fn pointer_verify(&mut self, args: &Json) -> anyhow::Result<Json> {
+        let p = open(args)?;
+        let at = address(&p, args, "address")?;
+        if let Some(given) = args["chains"].as_array() {
+            self.chains = (given.iter())
+                .map(|c| expr(c.as_str().context("each chain must be a string")?))
+                .collect::<anyhow::Result<_>>()?;
         }
+        let before = self.chains.len();
+        let mut mods = Vec::new();
+        self.chains.retain(|c| {
+            p.resolve_cached(&mut mods, c)
+                .is_ok_and(|path| path.last() == Some(&at))
+        });
+        chains_json(&self.chains, before, args)
     }
 }
 

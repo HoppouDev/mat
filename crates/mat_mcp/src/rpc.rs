@@ -233,12 +233,6 @@ impl<W: Write + Send> Server<'_, W> {
 
     fn call(&mut self, params: &Json, id: &Json) -> Option<Result<Json, RpcError>> {
         let name = params["name"].as_str().unwrap_or_default();
-        if !tools::exists(name) {
-            return Some(Err(RpcError::new(
-                INVALID_PARAMS,
-                format!("no tool {name}"),
-            )));
-        }
         let args = match &params["arguments"] {
             Json::Null => &json!({}),
             a => a,
@@ -250,10 +244,18 @@ impl<W: Write + Send> Server<'_, W> {
         let outcome = with_ticker(self.out, token, &progress, || {
             // a bug in one tool fails that call instead of the whole server
             catch_unwind(AssertUnwindSafe(|| tools.call(name, args, &progress))).unwrap_or_else(
-                |_| Err(anyhow!("{name} failed unexpectedly, see the server's log")),
+                |_| {
+                    Some(Err(anyhow!(
+                        "{name} failed unexpectedly, see the server's log"
+                    )))
+                },
             )
         });
         *self.running.lock().unwrap() = None;
+        let Some(outcome) = outcome else {
+            let e = RpcError::new(INVALID_PARAMS, format!("no tool {name}"));
+            return Some(Err(e));
+        };
         // the spec asks for no reply to a cancelled call
         if progress.is_cancelled() {
             return None;
