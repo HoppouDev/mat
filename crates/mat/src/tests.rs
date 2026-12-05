@@ -174,7 +174,10 @@ fn resolve_cached_loads_and_reloads_modules() {
     let at = MARKER.as_ptr() as usize;
     let all = p.modules().unwrap();
     let (md, off) = module_offset(&all, at).unwrap();
-    let expr = Expr::Add(Box::new(Expr::Module(md.name())), Box::new(Expr::Num(off)));
+    let expr = Expr::Add(
+        Box::new(Expr::Module(md.name().into_owned())),
+        Box::new(Expr::Num(off)),
+    );
     let mut mods = Vec::new();
     assert_eq!(p.resolve_cached(&mut mods, &expr).unwrap(), [at]);
     assert!(!mods.is_empty());

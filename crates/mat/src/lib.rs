@@ -1,5 +1,6 @@
 //! Read and write another process's memory without attaching to it. Open a target with [`Process::open`] or [`Process::find`], then read, scan and resolve [`Expr`] pointer chains. Writes only go to memory the target already has mapped writable.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 #[cfg(feature = "disasm")]
@@ -67,15 +68,22 @@ pub struct Module {
 }
 
 impl Module {
-    pub fn name(&self) -> String {
-        file_name(&self.path)
+    /// The file name, borrowed from the path unless it isn't valid UTF-8.
+    pub fn name(&self) -> Cow<'_, str> {
+        match self.path.to_string_lossy() {
+            Cow::Borrowed(s) => Cow::Borrowed(base_name(s)),
+            Cow::Owned(s) => Cow::Owned(base_name(&s).to_owned()),
+        }
     }
 }
 
+/// The last component of a path in either separator style, since Windows paths show up under Wine.
+fn base_name(s: &str) -> &str {
+    s.rsplit(['/', '\\']).next().unwrap_or_default()
+}
+
 fn file_name(path: &std::path::Path) -> String {
-    // split on both separators: Windows paths show up under Wine
-    let s = path.to_string_lossy();
-    s.rsplit(['/', '\\']).next().unwrap_or_default().to_owned()
+    base_name(&path.to_string_lossy()).to_owned()
 }
 
 /// The module containing `addr`, and the offset into it.
