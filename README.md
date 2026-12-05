@@ -71,6 +71,7 @@ mat ptrscan app 0x7f12345678 --depth 4    # saves chains to paths.txt
 # restart the program, find the value again, then:
 mat ptrscan app 0x7f87654321 --verify     # keeps only chains that still lead there
 mat watch app '[[module.dll+0x1234]+0x10]+0x48' -n 3
+mat watch app '[module.dll+0x1234]+0x10' '[module.dll+0x1234]+0x14' -t i32   # several at once
 ```
 
 Address expressions work everywhere an address is taken: `0x7f00`, `module.dll+0x10`, and `[x]` to read the pointer at `x`.

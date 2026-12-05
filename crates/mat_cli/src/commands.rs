@@ -375,38 +375,54 @@ pub fn sig(
     Ok(())
 }
 
-/// Prints values when they change. Unresolvable pointers are reported and retried.
+/// Prints the values at every address when any changes. Unresolvable pointers are reported and retried.
 pub fn watch(
     ctx: &Ctx,
     target: &Target,
-    expr: &Expr,
+    exprs: &[Expr],
     ty: ValueType,
     count: usize,
     interval_ms: u64,
 ) -> anyhow::Result<()> {
     let p = ctx.open(target)?;
-    let mods = if expr.uses_modules() {
-        p.modules()?
-    } else {
-        Vec::new()
-    };
-    let mut last = String::new();
+    let mut mods = Vec::new();
+    let mut last = Vec::new();
     loop {
-        let line = match p
-            .resolve_with(&mods, expr)
-            .map_err(anyhow::Error::from)
-            .and_then(|path| read_array(&p, *path.last().unwrap(), ty, count))
-        {
-            Ok(vals) => joined(&vals),
-            Err(e) => match e.downcast_ref::<mat::Error>() {
-                Some(m) if m.is_fatal() => return Err(e),
-                _ => format!("({e})"),
-            },
-        };
+        let mut cells = Vec::with_capacity(exprs.len());
+        for e in exprs {
+            let read = p
+                .resolve_cached(&mut mods, e)
+                .map_err(anyhow::Error::from)
+                .and_then(|path| read_array(&p, *path.last().unwrap(), ty, count));
+            cells.push(match read {
+                Ok(vals) => Ok(vals),
+                Err(err) => match err.downcast_ref::<mat::Error>() {
+                    Some(m) if m.is_fatal() => return Err(err),
+                    _ => Err(err.to_string()),
+                },
+            });
+        }
         // compare text so NaN doesn't count as a change
-        if line != last {
-            println!("{line}");
-            last = line;
+        let text: Vec<String> = (cells.iter())
+            .map(|c| match c {
+                Ok(vals) => joined(vals),
+                Err(e) => format!("({e})"),
+            })
+            .collect();
+        if text != last {
+            if ctx.json {
+                let rows: Vec<Json> = (exprs.iter().zip(&cells))
+                    .map(|(e, c)| match c {
+                        Ok(vals) => json!({"address": e.to_string(),
+                                           "values": vals.iter().map(value_json).collect::<Vec<_>>()}),
+                        Err(err) => json!({"address": e.to_string(), "error": err}),
+                    })
+                    .collect();
+                println!("{}", json!(rows));
+            } else {
+                println!("{}", text.join("  |  "));
+            }
+            last = text;
         }
         std::thread::sleep(std::time::Duration::from_millis(interval_ms));
     }

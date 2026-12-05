@@ -131,10 +131,11 @@ pub enum Cmd {
         #[arg(long, value_parser = parse_rip)]
         rip: Option<(usize, usize)>,
     },
-    /// Print values at an address whenever they change, re-resolving pointers (Ctrl-C to stop)
+    /// Print values at addresses whenever they change, re-resolving pointers (Ctrl-C to stop)
     Watch {
         target: Target,
-        addr: Expr,
+        #[arg(required = true)]
+        addr: Vec<Expr>,
         #[arg(short = 'n', long, default_value_t = 1)]
         count: usize,
         #[arg(short, long, default_value = "f32")]
@@ -356,6 +357,9 @@ mod tests {
         let write = Cli::try_parse_from(["mat", "write", "app", "0x10", "-5", "-t", "i32"]);
         assert!(matches!(write.unwrap().cmd, Cmd::Write { value, .. } if value == "-5"));
         assert_eq!("4242".parse::<Target>().unwrap(), Target::Pid(4242));
+        let watch = Cli::try_parse_from(["mat", "watch", "app", "0x10", "[0x20]+8", "-t", "i32"]);
+        assert!(matches!(watch.unwrap().cmd, Cmd::Watch { addr, .. } if addr.len() == 2));
+        assert!(Cli::try_parse_from(["mat", "watch", "app"]).is_err());
     }
 
     #[test]

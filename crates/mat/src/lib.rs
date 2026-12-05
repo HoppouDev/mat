@@ -322,6 +322,21 @@ impl Process {
         Ok(path)
     }
 
+    /// [`Process::resolve_with`] that loads `mods` when it is empty and reloads it once when a module is missing, so a module loaded later is found.
+    pub fn resolve_cached(&self, mods: &mut Vec<Module>, expr: &Expr) -> Result<Vec<usize>> {
+        let fresh = mods.is_empty() && expr.uses_modules();
+        if fresh {
+            *mods = self.modules()?;
+        }
+        match self.resolve_with(mods, expr) {
+            Err(Error::NoModule(_)) if !fresh => {
+                *mods = self.modules()?;
+                self.resolve_with(mods, expr)
+            }
+            r => r,
+        }
+    }
+
     fn os_error(&self, addr: usize, e: std::io::Error) -> Error {
         Error::from_os(self.pid, addr, e)
     }
