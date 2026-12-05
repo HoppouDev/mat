@@ -326,3 +326,19 @@ fn disassembles_and_signs_own_code() {
     assert_eq!(found["total"], 1, "{found}");
     assert_eq!(found["matches"][0]["target"], at);
 }
+
+#[test]
+fn huge_numbers_fail_the_call_not_the_server() {
+    let at = format!("{:#x}", WORD.as_ptr() as usize);
+    let replies = run(&[
+        call(
+            1,
+            "disassemble",
+            json!({"address": at, "count": 1_229_782_938_247_303_442u64}),
+        ),
+        call(2, "list_modules", json!({})),
+    ]);
+    let (err, is_error) = output(&replies[0]);
+    assert!(is_error && err.as_str().unwrap().contains("4096"), "{err}");
+    assert!(!output(&replies[1]).1);
+}
