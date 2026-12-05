@@ -1,10 +1,12 @@
 //! MCP over stdio: one JSON-RPC message per line. Serves 2026-07-28 clients statelessly and 2025-11-25 clients after `initialize`.
 
 use std::io::{BufRead, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use anyhow::anyhow;
 use mat::Progress;
 use serde_json::{Value as Json, json};
 
@@ -246,7 +248,10 @@ impl<W: Write + Send> Server<'_, W> {
         let token = params["_meta"].get("progressToken").cloned();
         let tools = &mut self.tools;
         let outcome = with_ticker(self.out, token, &progress, || {
-            tools.call(name, args, &progress)
+            // a bug in one tool fails that call instead of the whole server
+            catch_unwind(AssertUnwindSafe(|| tools.call(name, args, &progress))).unwrap_or_else(
+                |_| Err(anyhow!("{name} failed unexpectedly, see the server's log")),
+            )
         });
         *self.running.lock().unwrap() = None;
         // the spec asks for no reply to a cancelled call
