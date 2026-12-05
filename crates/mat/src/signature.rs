@@ -233,7 +233,13 @@ impl Process {
         let mut verified = Vec::new();
         for s in sigs {
             let only_anchor = self.find_signature(&name, &s.pattern)? == [s.anchor];
-            if only_anchor && self.resolve_match(s.anchor, s.resolve)? == addr {
+            // one unreadable anchor drops only its own signature
+            let leads_back = match self.resolve_match(s.anchor, s.resolve) {
+                Ok(to) => to == addr,
+                Err(e) if e.is_fatal() => return Err(e),
+                Err(_) => false,
+            };
+            if only_anchor && leads_back {
                 verified.push(s);
             }
         }
