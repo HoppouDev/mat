@@ -33,20 +33,29 @@ pub fn perms(r: &Region) -> String {
     .collect()
 }
 
-pub fn hexdump(base: usize, data: &[u8]) {
-    for (i, chunk) in data.chunks(16).enumerate() {
-        let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
-        let ascii: String = chunk
-            .iter()
-            .map(|&b| {
-                if b.is_ascii_graphic() || b == b' ' {
-                    b as char
-                } else {
-                    '.'
-                }
+/// Whether byte `i` lies in one of the readable `runs`.
+pub fn readable(runs: &[(usize, usize)], i: usize) -> bool {
+    runs.iter().any(|&(from, to)| (from..to).contains(&i))
+}
+
+/// Prints `??` for bytes outside the readable `runs`.
+pub fn hexdump(base: usize, data: &[u8], runs: &[(usize, usize)]) {
+    for (row, chunk) in data.chunks(16).enumerate() {
+        let at = |i| row * 16 + i;
+        let hex: Vec<String> = (chunk.iter().enumerate())
+            .map(|(i, b)| match readable(runs, at(i)) {
+                true => format!("{b:02x}"),
+                false => "??".into(),
             })
             .collect();
-        println!("{:#014x}  {:<47}  {ascii}", base + i * 16, hex.join(" "));
+        let ascii: String = (chunk.iter().enumerate())
+            .map(|(i, &b)| match (readable(runs, at(i)), b) {
+                (false, _) => '?',
+                (true, b) if b.is_ascii_graphic() || b == b' ' => b as char,
+                _ => '.',
+            })
+            .collect();
+        println!("{:#014x}  {:<47}  {ascii}", base + row * 16, hex.join(" "));
     }
 }
 

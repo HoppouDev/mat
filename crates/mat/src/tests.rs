@@ -682,6 +682,11 @@ fn reads_continue_past_a_hole_in_a_region() {
     })
     .unwrap();
     assert_eq!((runs, n), (vec![(base, 4096), (base + 8192, 4096)], 8192));
+    let (bytes, runs) = p.read_runs(base, 3 * 4096).unwrap();
+    assert_eq!(
+        (bytes.len(), runs),
+        (3 * 4096, vec![(0, 4096), (8192, 3 * 4096)])
+    );
 
     let total = p
         .dump_regions(

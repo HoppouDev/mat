@@ -10,7 +10,8 @@ use serde_json::{Value as Json, json};
 
 use crate::args::{Cli, FilterCond, ScanArgs, ScanCond, Target, eq_cond};
 use crate::output::{
-    SHOW, hex, hexdump, joined, module_label, perms, print_json, report, value_json, with_progress,
+    SHOW, hex, hexdump, joined, module_label, perms, print_json, readable, report, value_json,
+    with_progress,
 };
 use crate::session::{self, Session, new_snapshot_path, push_history, with_suffix};
 
@@ -115,11 +116,24 @@ pub fn read(
             }
         }
         None => {
-            let bytes = p.read_bytes(at, count.unwrap_or(64))?;
+            let len = count.unwrap_or(64);
+            let (bytes, runs) = p.read_runs(at, len)?;
+            if runs.is_empty() {
+                bail!("{at:#x}: none of the {len} bytes are readable");
+            }
             if ctx.json {
+                let bytes: Vec<Json> = (bytes.iter().enumerate())
+                    .map(|(i, &b)| {
+                        if readable(&runs, i) {
+                            json!(b)
+                        } else {
+                            Json::Null
+                        }
+                    })
+                    .collect();
                 print_json(&json!({"address": hex(at), "bytes": bytes}));
             } else {
-                hexdump(at, &bytes);
+                hexdump(at, &bytes, &runs);
             }
         }
     }
