@@ -184,6 +184,36 @@ fn resolve_cached_loads_and_reloads_modules() {
     assert_eq!(stale.len(), all.len());
 }
 
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn inspect_guesses_pointers_floats_ints_and_text() {
+    #[repr(C)]
+    struct Sample {
+        ptr: usize,
+        floats: [f32; 2],
+        ints: [i32; 2],
+        text: [u8; 8],
+    }
+    let sample = Box::new(Sample {
+        ptr: MARKER.as_ptr() as usize,
+        floats: [1.5, 2.0],
+        ints: [7, -1],
+        text: *b"abcdef\0\0",
+    });
+    let at = &*sample as *const Sample as usize;
+    let (bytes, guesses) = me().inspect(at, size_of::<Sample>()).unwrap();
+    assert_eq!(bytes.len(), size_of::<Sample>());
+    let expected = [
+        Guess::Pointer(sample.ptr),
+        Guess::Floats,
+        Guess::Ints,
+        Guess::Text,
+    ];
+    assert_eq!(guesses, expected);
+    assert_eq!(me().inspect(0x10, 8).unwrap().1, [Guess::Unreadable]);
+    std::hint::black_box(&sample);
+}
+
 static TWICE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
 #[test]

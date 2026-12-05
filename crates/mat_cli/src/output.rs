@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
-use mat::{Module, Progress, Region, Value};
+use mat::{Guess, Module, Progress, Region, Value};
 use serde_json::{Value as Json, json};
 
 use crate::session::Session;
@@ -94,6 +94,21 @@ pub fn with_progress<T>(f: impl FnOnce(Arc<Progress>) -> T) -> T {
     })
 }
 
+/// A slot as its guess says to read it, such as `-> module.dll+0x10` or `f32 1.5, 2`.
+pub fn describe(guess: Guess, slot: &[u8], mods: &[Module]) -> String {
+    let halves = |f: fn([u8; 4]) -> String| {
+        let parts: Vec<String> = slot.as_chunks::<4>().0.iter().map(|&b| f(b)).collect();
+        parts.join(", ")
+    };
+    match guess {
+        Guess::Unreadable => "unreadable".into(),
+        Guess::Pointer(to) => format!("-> {}", module_label(mods, to).unwrap_or_else(|| hex(to))),
+        Guess::Text => format!("{:?}", String::from_utf8_lossy(slot).trim_end_matches('\0')),
+        Guess::Floats => format!("f32 {}", halves(|b| f32::from_ne_bytes(b).to_string())),
+        _ => format!("i32 {}", halves(|b| i32::from_ne_bytes(b).to_string())),
+    }
+}
+
 /// Prints the session's count and first candidates.
 pub fn report(s: &Session, path: &Path, json: bool) -> anyhow::Result<()> {
     let count = s.len()?;
@@ -139,6 +154,22 @@ mod tests {
             Some("module.dll+0x40")
         );
         assert_eq!(module_label(&mods, 0x9000), None);
+    }
+
+    #[test]
+    fn describes_slots_by_their_guess() {
+        let mods = [Module {
+            path: "/x/module.dll".into(),
+            base: 0x1000,
+            end: 0x9000,
+        }];
+        let floats = [1.5f32.to_ne_bytes(), 2f32.to_ne_bytes()].concat();
+        assert_eq!(describe(Guess::Floats, &floats, &mods), "f32 1.5, 2");
+        assert_eq!(describe(Guess::Ints, &floats[..4], &mods), "i32 1069547520");
+        assert_eq!(describe(Guess::Text, b"abc\0", &mods), "\"abc\"");
+        let ptr = 0x1010u64.to_ne_bytes();
+        let to = Guess::Pointer(0x1010);
+        assert_eq!(describe(to, &ptr, &mods), "-> module.dll+0x10");
     }
 
     #[test]

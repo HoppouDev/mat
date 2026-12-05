@@ -53,6 +53,14 @@ pub enum Cmd {
         #[arg(short, long)]
         r#type: Option<ValueType>,
     },
+    /// Guess what each pointer-sized slot at an address holds, to explore a struct
+    Inspect {
+        target: Target,
+        addr: Expr,
+        /// Bytes to inspect
+        #[arg(short = 'n', long, default_value = "0x100", value_parser = parse_num)]
+        len: usize,
+    },
     /// Write one value at an address (only to memory already mapped writable)
     Write {
         target: Target,
