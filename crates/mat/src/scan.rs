@@ -222,7 +222,7 @@ impl Process {
         Ok(done.into_iter().flat_map(|(_, v)| v).collect())
     }
 
-    /// Values matching `cond`, which must be `Eq` or `Range`.
+    /// Values matching `cond`, which must not need a previous value (`Eq`, `Range`, `Ne`, `Gt` or `Lt`).
     pub fn scan(&self, ty: ValueType, cond: &Cond, opts: &ScanOptions) -> Result<Vec<Cand>> {
         cond.validate(ty)?;
         if cond.needs_old() {
