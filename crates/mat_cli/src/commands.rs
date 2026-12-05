@@ -316,7 +316,7 @@ pub fn filter(
     let p = ctx.open_pid(s.pid)?;
     s.check_same_run(p.start_time())?;
     let cond = cond.to_cond(s.ty, tolerance)?;
-    match s.snapshot.clone() {
+    match s.snapshot.take() {
         None => s.cands = p.filter(s.ty, &s.cands, &cond)?,
         Some(snap) => {
             let next = with_suffix(&snap, ".tmp");
