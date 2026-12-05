@@ -68,7 +68,10 @@ impl Process {
         match how {
             Resolve::Here => Ok(at),
             Resolve::Rip { field, len } => self.rip_target(at, field, len),
-            Resolve::Abs { field } => self.read_ptr(at + field),
+            Resolve::Abs { field } => self.read_ptr(
+                at.checked_add(field)
+                    .ok_or_else(|| Error::Overflow(format!("{at:#x} + {field:#x}")))?,
+            ),
         }
     }
 

@@ -301,9 +301,11 @@ impl Process {
 
     /// Target of the x86-64 RIP-relative operand at `insn + disp_off`, for an `insn_len`-byte instruction.
     pub fn rip_target(&self, insn: usize, disp_off: usize, insn_len: usize) -> Result<usize> {
-        let disp = self.read::<i32>(insn + disp_off)? as isize;
-        (insn + insn_len)
-            .checked_add_signed(disp)
+        let field = (insn.checked_add(disp_off))
+            .ok_or_else(|| Error::Overflow(format!("{insn:#x} + {disp_off:#x}")))?;
+        let disp = self.read::<i32>(field)? as isize;
+        (insn.checked_add(insn_len))
+            .and_then(|next| next.checked_add_signed(disp))
             .ok_or_else(|| Error::Overflow(format!("{insn:#x} + {insn_len} + {disp:#x}")))
     }
 
