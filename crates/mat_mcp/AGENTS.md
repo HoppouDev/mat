@@ -47,6 +47,10 @@ When a call carries `_meta.progressToken`, the server sends `notifications/progr
 | `scan_filter` | `filter`, `filter_snapshot` |
 | `scan_undo` | (search) |
 | `scan_results` | `read_values` |
+| `find` | `find_pattern`, `resolve_match` |
+| `find_refs` | `refs` |
+| `pointer_scan` | `pointer_scan` (keeps every chain) |
+| `pointer_verify` | `resolve_cached` on the kept or given chains |
 
 Every tool is annotated `readOnlyHint: true` and `openWorldHint: false`.
 
