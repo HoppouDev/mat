@@ -1,7 +1,8 @@
 //! Tests touch only this process's own memory (hard rules).
 
 use std::fs::File;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 use super::*;
 
@@ -25,7 +26,11 @@ fn own_pointer_width_and_start_time_are_detected() {
 fn dump_round_trips_own_memory() {
     let path = std::env::temp_dir().join(format!("mat-test-{}.bin", std::process::id()));
     let mut file = File::create(&path).unwrap();
-    let total = me().dump(&mut file).unwrap();
+    let all = ScanOptions {
+        scope: Scope::All,
+        ..Default::default()
+    };
+    let total = me().dump(&all, &mut file).unwrap();
     drop(file);
     let data = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
@@ -154,6 +159,47 @@ fn every_value_type_is_found_aligned_and_unaligned() {
     }
 }
 
+static TWICE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+#[test]
+fn progress_counts_cancels_and_hits_are_capped() {
+    let p = me();
+    let value = 0x7a11_e5c3;
+    TWICE.iter().for_each(|a| a.store(value, Ordering::SeqCst));
+    let (ty, cond) = (ValueType::U32, Cond::Eq(Value::U32(value)));
+    let progress = Arc::new(Progress::default());
+    let opts = ScanOptions {
+        progress: Some(Arc::clone(&progress)),
+        ..Default::default()
+    };
+    assert!(p.scan(ty, &cond, &opts).unwrap().len() >= 2);
+    assert!(progress.total() > 0);
+    assert_eq!(progress.done(), progress.total());
+
+    let capped = ScanOptions {
+        limit: 1,
+        ..Default::default()
+    };
+    let err = p.scan(ty, &cond, &capped).unwrap_err();
+    assert!(matches!(err, Error::TooMany { limit: 1 }), "{err}");
+
+    progress.cancel();
+    let err = p.scan(ty, &cond, &opts).unwrap_err();
+    assert!(matches!(err, Error::Cancelled), "{err}");
+    let path = std::env::temp_dir().join(format!("mat-cancel-{}.bin", std::process::id()));
+    let err = p
+        .dump(&opts, &mut File::create(&path).unwrap())
+        .unwrap_err();
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(err, Error::Cancelled), "{err}");
+    // a cancelled pointer scan keeps what it found instead of failing
+    let ptr = PtrScanOptions {
+        progress: Some(Arc::clone(&progress)),
+        ..Default::default()
+    };
+    assert!(p.pointer_scan(TWICE.as_ptr() as usize, &ptr).is_ok());
+}
+
 #[test]
 fn snapshot_filters_an_unknown_value() {
     let p = me();
@@ -166,14 +212,14 @@ fn snapshot_filters_an_unknown_value() {
     let addr = &*v as *const u32 as usize;
     let (ty, opts) = (ValueType::U32, ScanOptions::default());
 
-    p.snapshot(&opts, &mut File::create(&paths[0]).unwrap())
+    p.dump(&opts, &mut File::create(&paths[0]).unwrap())
         .unwrap();
     let mut prev = File::open(&paths[0]).unwrap();
     assert!(snapshot_len(&mut prev, ty, None).unwrap() > 1000);
     unsafe { std::ptr::write_volatile(&mut *v, 0x5eed_1239) };
     let mut out = File::create(&paths[1]).unwrap();
     let kept = p
-        .filter_snapshot(ty, None, &Cond::Increased, &mut prev, &mut out)
+        .filter_snapshot(ty, &opts, &Cond::Increased, &mut prev, &mut out)
         .unwrap();
     drop(out);
     let mut next = File::open(&paths[1]).unwrap();
@@ -183,7 +229,7 @@ fn snapshot_filters_an_unknown_value() {
 
     let mut out = File::create(&paths[2]).unwrap();
     unsafe { std::ptr::write_volatile(&mut *v, 0x5eed_1230) };
-    p.filter_snapshot(ty, None, &Cond::Delta(Value::U32(0)), &mut next, &mut out)
+    p.filter_snapshot(ty, &opts, &Cond::Delta(Value::U32(0)), &mut next, &mut out)
         .unwrap();
     let delta = Cond::Decreased;
     let mut last = File::open(&paths[2]).unwrap();
@@ -252,7 +298,7 @@ fn refs_and_expressions_find_static_pointers() {
 
     let mods = p.modules().unwrap();
     let exe = exe_name();
-    let hits = p.refs(field, 0x100, &Scope::Writable).unwrap();
+    let hits = p.refs(field, 0x100, &ScanOptions::default()).unwrap();
     for stat in [&PTR_DATA, &PTR_BSS] {
         let loc = stat.as_ptr() as usize;
         assert!(hits.contains(&(loc, obj.as_ptr() as usize)));
@@ -608,6 +654,7 @@ fn reads_continue_past_a_hole_in_a_region() {
     p.dump_regions(
         std::slice::from_ref(&r),
         &mut File::create(&before).unwrap(),
+        None,
     )
     .unwrap();
     hide_middle(base);
@@ -620,7 +667,7 @@ fn reads_continue_past_a_hole_in_a_region() {
     }
 
     let mut runs = Vec::new();
-    let n = scan::read_region(&p, r.start, r.end, |a, b| {
+    let n = scan::read_region(&p, r.start, r.end, None, |a, b| {
         runs.push((a, b.len()));
         Ok(())
     })
@@ -628,7 +675,11 @@ fn reads_continue_past_a_hole_in_a_region() {
     assert_eq!((runs, n), (vec![(base, 4096), (base + 8192, 4096)], 8192));
 
     let total = p
-        .dump_regions(std::slice::from_ref(&r), &mut File::create(&dump).unwrap())
+        .dump_regions(
+            std::slice::from_ref(&r),
+            &mut File::create(&dump).unwrap(),
+            None,
+        )
         .unwrap();
     let mut f = File::open(&dump).unwrap();
     assert_eq!(total, 8192);
@@ -643,7 +694,7 @@ fn reads_continue_past_a_hole_in_a_region() {
     let kept = p
         .filter_snapshot(
             ty,
-            None,
+            &ScanOptions::default(),
             &Cond::Unchanged,
             &mut File::open(&before).unwrap(),
             &mut out,

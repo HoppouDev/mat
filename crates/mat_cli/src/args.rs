@@ -210,6 +210,7 @@ impl ScanArgs {
         ScanOptions {
             scope,
             align: self.align,
+            ..Default::default()
         }
     }
 }

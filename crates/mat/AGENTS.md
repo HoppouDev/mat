@@ -7,7 +7,7 @@ The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../
 All memory reading, writing, scanning, filtering, module and pointer-chain logic lives here, as plain functions on plain values.
 No clap, no file formats other than the dump, no printing; log with `tracing`.
 Everything goes through a `Process` value (`Process::open(pid)` or `Process::find(name)`), which holds only plain values (pid, pointer width, start time) and no OS handle between calls.
-The platform calls live in `src/linux.rs` and `src/windows.rs`, which provide the same few functions (`regions`, `regions_in`, `read`, `read_batch`, `write`, `fatal`, `start_time`, `exe_name`, `find_pids`); everything else is shared: `lib.rs` (`Process`, regions, modules), `expr.rs` (address expressions), `value.rs` (value types and conditions), `scan.rs`, `pattern.rs`, `snapshot.rs` (unknown-value scans), `ptrscan.rs`, `dump.rs`, `image.rs` (ELF/PE headers) and `error.rs`.
+The platform calls live in `src/linux.rs` and `src/windows.rs`, which provide the same few functions (`regions`, `regions_in`, `read`, `read_batch`, `write`, `fatal`, `start_time`, `exe_name`, `find_pids`); everything else is shared: `lib.rs` (`Process`, regions, modules), `expr.rs` (address expressions), `value.rs` (value types and conditions), `scan.rs`, `pattern.rs`, `snapshot.rs` (unknown-value scans), `ptrscan.rs`, `dump.rs`, `progress.rs`, `image.rs` (ELF/PE headers) and `error.rs`.
 Writing happens only in `Process::write_bytes` and `Process::write`, which goes through `write_bytes`; it checks `/proc/<pid>/maps` (or `VirtualQueryEx` on Windows) so that the whole range is already mapped writable before calling `process_vm_writev` (or `WriteProcessMemory`).
 On Windows that check is what keeps `WriteProcessMemory` from changing page protections itself.
 
@@ -24,14 +24,21 @@ The library returns `mat::Error`; the CLI wraps it in `anyhow`.
 `Error::Denied` and `Error::Gone` (`EPERM`/`ESRCH` on Linux, `ERROR_ACCESS_DENIED`/`ERROR_INVALID_PARAMETER` on Windows) are fatal (`Error::is_fatal`): `dump`, `scan`, `refs` and `filter` return them instead of a partial result.
 `Error::Unreadable` means one region or address is unreadable; that region is skipped (`dump` logs a warning) and that candidate is dropped.
 An error from writing the dump file aborts the dump.
+`Error::Cancelled` means a `Progress` was cancelled, and `Error::TooMany` means a scan, pattern search or `refs` found more than `ScanOptions::limit` hits.
 
 ## Scanning
 
 `scan` and `filter` work on typed values (`ValueType`: `i8`–`i64`, `u8`–`u64`, `f32`, `f64`, native byte order) and `Cond`s; `Eq` and `Range` can start a scan, the others compare with the previous value.
 `ScanOptions` picks the `Scope` (writable regions by default, all readable regions, or one module's image) and the alignment (the value's size by default).
 Scans and pattern searches run one region per thread and return hits in address order; reads overlap by the value or pattern length, so nothing straddling a 1 MiB read is missed.
-An unknown-value scan starts with `Process::snapshot` (the dump format) and narrows with `filter_snapshot`, which writes only the runs of slots that still match, so millions of candidates stay compact.
+An unknown-value scan starts with `Process::dump` over the scan's scope and narrows with `filter_snapshot`, which writes only the runs of slots that still match, so millions of candidates stay compact.
 `find_pattern` and `find_signature` take a `Pattern` (hex bytes with `??` wildcards, exact bytes, or UTF-16 text); `rip_target` follows an x86-64 RIP-relative operand.
+
+## Progress and limits
+
+`ScanOptions::progress` and `PtrScanOptions::progress` take an `Arc<Progress>`: long operations count the bytes they read per 1 MiB chunk and stop with `Error::Cancelled` at the next chunk once `Progress::cancel` is called, from any thread.
+A cancelled `pointer_scan` returns the chains found so far instead.
+`ScanOptions::limit` (10 000 000 by default) caps the hits of `scan`, `find_pattern` and `refs`, so a broad first scan fails instead of running out of memory.
 
 ## Pointer scanning
 
