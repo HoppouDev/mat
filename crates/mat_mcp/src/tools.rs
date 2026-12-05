@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use mat::{
-    Cond, Expr, Guess, Pattern, Process, Progress, PtrScanOptions, Resolve, ScanOptions, Scope,
-    Value, ValueType, module_label,
+    Cond, Expr, Guess, Module, Pattern, Process, Progress, PtrScanOptions, Resolve, ScanOptions,
+    Scope, Value, ValueType, module_label,
 };
 
 use crate::search::{Search, Step};
@@ -138,6 +138,28 @@ pub fn list() -> Vec<Json> {
                    "chains": {"type": "array", "items": addr()}, "offset": offset(), "limit": limit()}),
             &["target", "address"],
         ),
+        tool(
+            "disassemble",
+            "Disassemble x86 instructions at an address, with branch and data targets labelled module+offset.",
+            json!({"target": target(), "address": addr(),
+                   "count": {"type": "integer", "description": "Instructions, default 20, at most 273 (4096 bytes)"}}),
+            &["target", "address"],
+        ),
+        tool(
+            "find_code_refs",
+            "Find the instructions in a module's code that name an address, such as a pointer chain's static root, with the rip or abs field that holds it.",
+            json!({"target": target(), "address": addr(),
+                   "module": {"type": "string", "description": "Module whose code to search, default the module containing the address"},
+                   "offset": offset(), "limit": limit()}),
+            &["target", "address"],
+        ),
+        tool(
+            "make_signature",
+            "Make verified code signatures: one at a code address, or for a static up to three at the code that names it. Each comes with the module and the rip or abs to pass to find so the address is found again after a rebuild.",
+            json!({"target": target(), "address": addr(),
+                   "module": {"type": "string", "description": "Module whose code to search, default the module containing the address"}}),
+            &["target", "address"],
+        ),
     ]
 }
 
@@ -223,6 +245,9 @@ impl Tools {
             "scan_undo" => step_json(self.search.undo()?),
             "scan_results" => scan_results(self.search.current()?, args),
             "find" => find(args, progress),
+            "disassemble" => disassemble(args),
+            "find_code_refs" => find_code_refs(args, progress),
+            "make_signature" => make_signature(args, progress),
             "find_refs" => find_refs(args, progress),
             "pointer_scan" => {
                 let p = open(args)?;
@@ -620,4 +645,76 @@ fn find_refs(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
         })
         .collect();
     Ok(json!({"total": hits.len(), "refs": rows}))
+}
+
+/// The longest x86 instruction, for the read cap of `disassemble`.
+const MAX_INSN: usize = 15;
+
+/// The module named in `args`, else the one containing `at`.
+fn module_for<'a>(mods: &'a [Module], at: usize, args: &Json) -> anyhow::Result<&'a Module> {
+    match args["module"].as_str() {
+        Some(name) => Ok(mat::find_module(mods, name)?),
+        None => Ok(mat::module_offset(mods, at)
+            .with_context(|| format!("{at:#x} is not inside a module, so pass module"))?
+            .0),
+    }
+}
+
+/// How `find` resolves a signature's match, as its arguments.
+fn resolve_args(how: Resolve) -> Json {
+    match how {
+        Resolve::Here => json!({}),
+        Resolve::Rip { field, len } => json!({"rip": [field, len]}),
+        Resolve::Abs { field } => json!({"abs": field}),
+    }
+}
+
+fn disassemble(args: &Json) -> anyhow::Result<Json> {
+    let count = number(args, "count", 20)?;
+    capped(count * MAX_INSN)?;
+    let p = open(args)?;
+    let at = address(&p, args, "address")?;
+    let mods = p.modules()?;
+    let (bytes, insns) = p.disassemble(at, count)?;
+    let rows: Vec<Json> = (insns.iter())
+        .map(|i| {
+            let off = i.addr - at;
+            let code: Vec<String> = bytes[off..off + i.len].iter().map(|b| format!("{b:02x}")).collect();
+            let label = i.target.map(|t| module_label(&mods, t).unwrap_or_else(|| hex(t)));
+            json!({"address": hex(i.addr), "bytes": code.join(" "), "text": i.text, "target": label})
+        })
+        .collect();
+    Ok(json!({"address": hex(at), "label": module_label(&mods, at), "instructions": rows}))
+}
+
+fn find_code_refs(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
+    let (offset, limit) = page(args)?;
+    let p = open(args)?;
+    let at = address(&p, args, "address")?;
+    let mods = p.modules()?;
+    let md = module_for(&mods, at, args)?;
+    let refs = p.code_refs(md, at, Some(progress))?;
+    let rows: Vec<Json> = (refs.iter().skip(offset).take(limit))
+        .map(|r| {
+            let mut row = json!({"instruction": hex(r.insn), "label": module_label(&mods, r.insn)});
+            row["resolve"] = resolve_args(r.resolve());
+            row
+        })
+        .collect();
+    Ok(json!({"module": md.name(), "total": refs.len(), "refs": rows}))
+}
+
+fn make_signature(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
+    let p = open(args)?;
+    let at = address(&p, args, "address")?;
+    let mods = p.modules()?;
+    let md = module_for(&mods, at, args)?;
+    let sigs = p.signatures(md, at, Some(progress))?;
+    let rows: Vec<Json> = (sigs.iter())
+        .map(|s| {
+            json!({"pattern": s.pattern.to_string(), "anchor": hex(s.anchor),
+                   "anchor_label": module_label(&mods, s.anchor), "find": resolve_args(s.resolve)})
+        })
+        .collect();
+    Ok(json!({"module": md.name(), "address": hex(at), "signatures": rows}))
 }

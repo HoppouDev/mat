@@ -28,7 +28,7 @@ When a call carries `_meta.progressToken`, the server sends `notifications/progr
 
 ## Limits
 
-- A call returns at most 4096 bytes of target memory, counting raw bytes, typed values and inspect text.
+- A call returns at most 4096 bytes of target memory, counting raw bytes, typed values, inspect text and disassembled code (15 bytes per instruction asked for).
   Addresses and pointer chains don't count.
 - Lists default to 50 entries and return at most 1000, with the total count.
 - There is no dump tool, because a dump is only useful for its contents, which hard rule 4 keeps on this machine.
@@ -51,8 +51,14 @@ When a call carries `_meta.progressToken`, the server sends `notifications/progr
 | `find_refs` | `refs` |
 | `pointer_scan` | `pointer_scan` (keeps every chain) |
 | `pointer_verify` | `resolve_cached` on the kept or given chains |
+| `disassemble` | `disassemble` |
+| `find_code_refs` | `code_refs` |
+| `make_signature` | `signatures` |
 
 Every tool is annotated `readOnlyHint: true` and `openWorldHint: false`.
+The cap limits what a call returns, not what it reads, so `make_signature` and `find_code_refs` still sweep whole modules, with progress and cancel like scans.
+`make_signature` returns only signatures the library verified, each with the `rip` or `abs` that `find` needs to resolve the address again after a restart or rebuild.
+`mat_mcp` enables the library's `disasm` feature explicitly, and on non-x86 hosts these three tools return the library's `Unsupported` error.
 
 ## Search
 
