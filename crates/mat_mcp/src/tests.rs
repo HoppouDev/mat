@@ -174,12 +174,23 @@ impl Drop for Live {
 
 static SCANNED: AtomicU32 = AtomicU32::new(0);
 
-fn has(step: &Json, at: &str) -> bool {
-    step["candidates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|c| c["address"] == at)
+/// The scan's current candidate at `at`, paging through all of them.
+fn row(s: &mut Live, at: &str) -> Option<Json> {
+    for offset in (0..).step_by(500) {
+        let page = s.ok("scan_results", json!({"offset": offset, "limit": 500}));
+        let rows = page["candidates"].as_array().unwrap();
+        if let Some(r) = rows.iter().find(|c| c["address"] == at) {
+            return Some(r.clone());
+        }
+        if rows.len() < 500 {
+            return None;
+        }
+    }
+    unreachable!()
+}
+
+fn listed(s: &mut Live, at: &str) -> bool {
+    row(s, at).is_some()
 }
 
 #[test]
@@ -191,23 +202,20 @@ fn scans_filter_and_undo_in_own_memory() {
         "scan_start",
         json!({"type": "u32", "condition": "eq", "value": 0x5ca1_ab1e}),
     );
-    assert!(has(&first, &at), "{first}");
+    assert!(
+        first["count"].as_u64().unwrap() >= 1 && listed(&mut s, &at),
+        "{first}"
+    );
     SCANNED.store(0x5ca1_ab1f, Ordering::SeqCst);
     let up = s.ok("scan_filter", json!({"condition": "increased"}));
-    assert!(has(&up, &at), "{up}");
+    assert!(listed(&mut s, &at), "{up}");
     let eq = s.ok(
         "scan_filter",
         json!({"condition": "eq", "value": "0x5ca1ab1f"}),
     );
-    assert!(has(&eq, &at));
+    assert!(listed(&mut s, &at), "{eq}");
     assert_eq!(s.ok("scan_undo", json!({}))["count"], up["count"]);
-    let page = s.ok("scan_results", json!({"limit": 10}));
-    let mine = page["candidates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["address"] == at);
-    assert_eq!(mine.unwrap()["now"], json!(0x5ca1_ab1f));
+    assert_eq!(row(&mut s, &at).unwrap()["now"], json!(0x5ca1_ab1f));
 
     // an unknown value goes through a snapshot file first
     let snap = s.ok("scan_start", json!({"type": "u32", "condition": "unknown"}));
@@ -218,7 +226,10 @@ fn scans_filter_and_undo_in_own_memory() {
         "scan_filter",
         json!({"condition": "eq", "value": 0x5ca1_ab20}),
     );
-    assert!(has(&found, &at), "{found}");
+    assert!(
+        !found["snapshot"].as_bool().unwrap() && listed(&mut s, &at),
+        "{found}"
+    );
 }
 
 static NEEDLE: [u8; 16] = *b"mat-mcp-needle!!";
@@ -273,4 +284,45 @@ fn finds_text_pointers_and_chains() {
     );
     assert_eq!(none["total"], 0);
     std::hint::black_box(&obj);
+}
+
+static CODE_DATA: AtomicU32 = AtomicU32::new(7);
+
+/// Names `CODE_DATA` in its code, through a RIP-relative operand on x86-64.
+#[inline(never)]
+fn read_code_data() -> u32 {
+    CODE_DATA.load(Ordering::Relaxed)
+}
+
+#[test]
+fn disassembles_and_signs_own_code() {
+    assert_eq!(read_code_data(), 7);
+    let stat = CODE_DATA.as_ptr() as usize;
+    let func = format!("{:#x}", read_code_data as *const () as usize);
+    let me = mat::Process::open(std::process::id() as i32).unwrap();
+    let label = mat::module_label(&me.modules().unwrap(), stat).unwrap();
+    let mut s = Live::start();
+
+    let code = s.ok("disassemble", json!({"address": func, "count": 32}));
+    let insns = code["instructions"].as_array().unwrap();
+    assert!(insns.iter().any(|i| i["target"] == label), "{code}");
+
+    let at = format!("{stat:#x}");
+    let refs = s.ok("find_code_refs", json!({"address": at}));
+    assert!(
+        refs["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["resolve"]["rip"].is_array()),
+        "{refs}"
+    );
+
+    let made = s.ok("make_signature", json!({"address": at}));
+    let sig = &made["signatures"][0];
+    let mut find = json!({"module": made["module"], "pattern": sig["pattern"]});
+    find["rip"] = sig["find"]["rip"].clone();
+    let found = s.ok("find", find);
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["matches"][0]["target"], at);
 }

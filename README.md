@@ -167,7 +167,7 @@ let worker = std::thread::spawn(move || p.scan(ValueType::I32, &Cond::Eq(Value::
 
 ## MCP server
 
-`mat-mcp` lets an MCP client, such as an AI agent, use mat's reads, scans, pointer scans, disassembly and signatures.
+`mat-mcp` lets an MCP client, such as an AI agent, use mat's reads, scans, pointer scans, disassembly and signatures: `list_processes`, `list_modules`, `list_regions`, `read_memory`, `read_values`, `resolve`, `inspect`, `scan_start`, `scan_filter`, `scan_undo`, `scan_results`, `find`, `find_refs`, `pointer_scan`, `pointer_verify`, `disassemble`, `find_code_refs` and `make_signature`.
 It never writes to the target.
 
 ```bash
