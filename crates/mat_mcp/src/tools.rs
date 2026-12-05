@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use mat::{
-    Cond, Expr, Guess, Process, Progress, ScanOptions, Scope, Value, ValueType, module_label,
+    Cond, Expr, Guess, Pattern, Process, Progress, PtrScanOptions, Resolve, ScanOptions, Scope,
+    Value, ValueType, module_label,
 };
 
 use crate::search::{Search, Step};
@@ -19,6 +20,8 @@ const PAGE_MAX: usize = 1000;
 #[derive(Default)]
 pub struct Tools {
     search: Search,
+    /// Chains from the last pointer_scan, for pointer_verify.
+    chains: Vec<Expr>,
 }
 
 /// Every tool's definition, in a fixed order.
@@ -99,6 +102,42 @@ pub fn list() -> Vec<Json> {
             json!({"offset": offset(), "limit": limit()}),
             &[],
         ),
+        tool(
+            "find",
+            "Find a byte pattern (hex with ?? wildcards), UTF-8 or UTF-16 text in a process. With a module it is a code signature, and rip or abs resolve the address each match leads to.",
+            json!({"target": target(), "pattern": {"type": "string"},
+                   "kind": {"type": "string", "enum": ["hex", "text", "utf16"], "description": "Default hex"},
+                   "module": {"type": "string", "description": "Search only this module's image"},
+                   "scope": scope(), "align": {"type": "integer"},
+                   "rip": {"type": "array", "items": {"type": "integer"}, "description": "[displacement offset, instruction length] of a RIP-relative operand"},
+                   "abs": {"type": "integer", "description": "Offset of an absolute address (32-bit code)"},
+                   "offset": offset(), "limit": limit()}),
+            &["target", "pattern"],
+        ),
+        tool(
+            "find_refs",
+            "Find pointers to the bytes up to max_offset before an address, static ones (inside a module) first.",
+            json!({"target": target(), "address": addr(), "max_offset": {"type": "integer", "description": "Default 0x1000"},
+                   "scope": scope(), "offset": offset(), "limit": limit()}),
+            &["target", "address"],
+        ),
+        tool(
+            "pointer_scan",
+            "Find pointer chains from static addresses to an address. Keeps every chain for pointer_verify and returns a page of them, shortest first.",
+            json!({"target": target(), "address": addr(),
+                   "depth": {"type": "integer", "description": "Most pointers to follow, default 4"},
+                   "max_offset": {"type": "integer", "description": "Largest offset after each pointer, default 0x1000"},
+                   "max_chains": {"type": "integer", "description": "Stop after this many chains, default 10000"},
+                   "scope": scope(), "offset": offset(), "limit": limit()}),
+            &["target", "address"],
+        ),
+        tool(
+            "pointer_verify",
+            "Keep only the chains that still lead to an address, for example after restarting the program and finding the value again. Checks the chains kept from pointer_scan, or the given ones.",
+            json!({"target": target(), "address": addr(),
+                   "chains": {"type": "array", "items": addr()}, "offset": offset(), "limit": limit()}),
+            &["target", "address"],
+        ),
     ]
 }
 
@@ -130,6 +169,10 @@ fn kind() -> Json {
 
 fn value() -> Json {
     json!({"type": ["number", "string"], "description": "A number, or a string for hex (0x10) or exact 64-bit values"})
+}
+
+fn scope() -> Json {
+    json!({"type": "string", "enum": ["writable", "all"], "description": "Regions to search, default writable"})
 }
 
 fn offset() -> Json {
@@ -164,11 +207,7 @@ impl Tools {
                 let p = open(args)?;
                 let ty = value_type(args)?;
                 let opts = ScanOptions {
-                    scope: match (args["module"].as_str(), args["scope"].as_str()) {
-                        (Some(m), _) => Scope::Module(m.to_owned()),
-                        (None, Some("all")) => Scope::All,
-                        _ => Scope::Writable,
-                    },
+                    scope: scope_of(args),
                     align: args["align"].as_u64().map(|a| a as usize),
                     progress: Some(Arc::clone(progress)),
                     ..Default::default()
@@ -183,6 +222,37 @@ impl Tools {
             }
             "scan_undo" => step_json(self.search.undo()?),
             "scan_results" => scan_results(self.search.current()?, args),
+            "find" => find(args, progress),
+            "find_refs" => find_refs(args, progress),
+            "pointer_scan" => {
+                let p = open(args)?;
+                let at = address(&p, args, "address")?;
+                let opts = PtrScanOptions {
+                    depth: number(args, "depth", 4)?,
+                    max_offset: number(args, "max_offset", 0x1000)?,
+                    limit: number(args, "max_chains", 10_000)?,
+                    scope: scope_of(args),
+                    progress: Some(Arc::clone(progress)),
+                };
+                self.chains = p.pointer_scan(at, &opts)?;
+                chains_json(&self.chains, self.chains.len(), args)
+            }
+            "pointer_verify" => {
+                let p = open(args)?;
+                let at = address(&p, args, "address")?;
+                if let Some(given) = args["chains"].as_array() {
+                    self.chains = (given.iter())
+                        .map(|c| expr(c.as_str().context("each chain must be a string")?))
+                        .collect::<anyhow::Result<_>>()?;
+                }
+                let before = self.chains.len();
+                let mut mods = Vec::new();
+                self.chains.retain(|c| {
+                    p.resolve_cached(&mut mods, c)
+                        .is_ok_and(|path| path.last() == Some(&at))
+                });
+                chains_json(&self.chains, before, args)
+            }
             _ => bail!("no tool {name}"),
         }
     }
@@ -459,4 +529,95 @@ fn scan_results(s: &Step, args: &Json) -> anyhow::Result<Json> {
         })
         .collect();
     Ok(json!({"count": s.cands.len(), "snapshot": false, "candidates": rows}))
+}
+
+fn scope_of(args: &Json) -> Scope {
+    match (args["module"].as_str(), args["scope"].as_str()) {
+        (Some(m), _) => Scope::Module(m.to_owned()),
+        (None, Some("all")) => Scope::All,
+        _ => Scope::Writable,
+    }
+}
+
+/// A page of `chains`, out of `before` checked or found.
+fn chains_json(chains: &[Expr], before: usize, args: &Json) -> anyhow::Result<Json> {
+    let (offset, limit) = page(args)?;
+    let shown: Vec<String> = chains
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(Expr::to_string)
+        .collect();
+    Ok(json!({"checked": before, "total": chains.len(), "chains": shown}))
+}
+
+fn find(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
+    let (offset, limit) = page(args)?;
+    let text_arg = text(args, "pattern")?;
+    let pattern = match args["kind"].as_str().unwrap_or("hex") {
+        "hex" => text_arg.parse()?,
+        "text" => Pattern::bytes(text_arg.as_bytes()),
+        "utf16" => Pattern::utf16(text_arg),
+        k => bail!("`kind` must be hex, text or utf16, not {k}"),
+    };
+    let int = |v: &Json, what: &str| -> anyhow::Result<usize> {
+        Ok(v.as_u64()
+            .with_context(|| format!("`{what}` needs integers"))? as usize)
+    };
+    let how = match (args["rip"].as_array(), &args["abs"]) {
+        (Some(r), _) => match r.as_slice() {
+            [field, len] => Resolve::Rip {
+                field: int(field, "rip")?,
+                len: int(len, "rip")?,
+            },
+            _ => bail!("`rip` is [displacement offset, instruction length]"),
+        },
+        (None, Json::Null) => Resolve::Here,
+        (None, a) => Resolve::Abs {
+            field: int(a, "abs")?,
+        },
+    };
+    let p = open(args)?;
+    let opts = ScanOptions {
+        scope: scope_of(args),
+        align: args["align"].as_u64().map(|a| a as usize),
+        progress: Some(Arc::clone(progress)),
+        ..Default::default()
+    };
+    let hits = p.find_pattern(&pattern, &opts)?;
+    let mods = p.modules()?;
+    let mut rows = Vec::new();
+    for &a in hits.iter().skip(offset).take(limit) {
+        let mut row = json!({"address": hex(a), "label": module_label(&mods, a)});
+        if how != Resolve::Here {
+            let to = p.resolve_match(a, how)?;
+            row["target"] = json!(hex(to));
+            row["target_label"] = json!(module_label(&mods, to));
+        }
+        rows.push(row);
+    }
+    Ok(json!({"total": hits.len(), "matches": rows}))
+}
+
+fn find_refs(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
+    let (offset, limit) = page(args)?;
+    let p = open(args)?;
+    let at = address(&p, args, "address")?;
+    let opts = ScanOptions {
+        scope: scope_of(args),
+        progress: Some(Arc::clone(progress)),
+        ..Default::default()
+    };
+    let mods = p.modules()?;
+    let max = number(args, "max_offset", 0x1000)?;
+    let mut hits: Vec<_> = (p.refs(at, max, &opts)?.into_iter())
+        .map(|(loc, ptr)| (module_label(&mods, loc), loc, ptr))
+        .collect();
+    hits.sort_by_key(|(m, loc, _)| (m.is_none(), *loc));
+    let rows: Vec<Json> = (hits.iter().skip(offset).take(limit))
+        .map(|(m, loc, ptr)| {
+            json!({"location": hex(*loc), "label": m, "pointer": hex(*ptr), "offset": hex(at - ptr)})
+        })
+        .collect();
+    Ok(json!({"total": hits.len(), "refs": rows}))
 }

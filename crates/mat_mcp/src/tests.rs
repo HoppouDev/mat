@@ -220,3 +220,57 @@ fn scans_filter_and_undo_in_own_memory() {
     );
     assert!(has(&found, &at), "{found}");
 }
+
+static NEEDLE: [u8; 16] = *b"mat-mcp-needle!!";
+static ROOT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[test]
+fn finds_text_pointers_and_chains() {
+    let obj = Box::new([0u64; 8]);
+    ROOT.store(obj.as_ptr() as usize, Ordering::SeqCst);
+    let field = format!("{:#x}", obj.as_ptr() as usize + 0x10);
+    let needle = format!("{:#x}", NEEDLE.as_ptr() as usize);
+    let mut s = Live::start();
+
+    let found = s.ok(
+        "find",
+        json!({"pattern": "mat-mcp-needle!!", "kind": "text", "scope": "all"}),
+    );
+    let at: Vec<&Json> = found["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| &m["address"])
+        .collect();
+    assert!(at.contains(&&json!(needle)), "{found}");
+
+    let refs = s.ok("find_refs", json!({"address": field, "max_offset": 0x100}));
+    let root = format!("{:#x}", ROOT.as_ptr() as usize);
+    assert!(
+        refs["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["location"] == root),
+        "{refs}"
+    );
+
+    let chains = s.ok(
+        "pointer_scan",
+        json!({"address": field, "depth": 1, "max_offset": 0x100}),
+    );
+    let all = chains["chains"].as_array().unwrap();
+    assert!(
+        all.iter().any(|c| c.as_str().unwrap().ends_with("]+0x10")),
+        "{chains}"
+    );
+    let kept = s.ok("pointer_verify", json!({"address": field}));
+    assert!(kept["total"].as_u64().unwrap() >= 1, "{kept}");
+    // a chain that leads elsewhere is dropped
+    let none = s.ok(
+        "pointer_verify",
+        json!({"address": field, "chains": ["0x10"]}),
+    );
+    assert_eq!(none["total"], 0);
+    std::hint::black_box(&obj);
+}
