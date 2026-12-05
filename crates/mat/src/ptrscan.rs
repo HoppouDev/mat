@@ -68,7 +68,7 @@ impl Process {
         }];
         let mut frontier = vec![0];
         let mut seen = HashSet::from([target]);
-        progress::start(progress, region_bytes(&regions) * opts.depth);
+        progress::start(progress, region_bytes(&regions).saturating_mul(opts.depth));
         for _ in 0..opts.depth {
             if frontier.is_empty() {
                 break;
