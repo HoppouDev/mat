@@ -130,3 +130,93 @@ fn reads_own_memory_within_the_cap() {
         "{slots}"
     );
 }
+
+/// A server fed one request at a time, so memory can change between calls.
+pub struct Live {
+    input: Option<std::io::PipeWriter>,
+    output: std::io::BufReader<std::io::PipeReader>,
+    server: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Live {
+    pub fn start() -> Self {
+        let (in_r, in_w) = std::io::pipe().unwrap();
+        let (out_r, out_w) = std::io::pipe().unwrap();
+        let server = std::thread::spawn(move || {
+            rpc::serve(std::io::BufReader::new(in_r), out_w).unwrap();
+        });
+        Live {
+            input: Some(in_w),
+            output: std::io::BufReader::new(out_r),
+            server: Some(server),
+        }
+    }
+
+    /// Sends a call and returns what the tool returned, failing on a tool error.
+    pub fn ok(&mut self, name: &str, args: Json) -> Json {
+        use std::io::{BufRead, Write};
+        writeln!(self.input.as_mut().unwrap(), "{}", call(1, name, args)).unwrap();
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        let (out, is_error) = output(&serde_json::from_str(&line).unwrap());
+        assert!(!is_error, "{name}: {out}");
+        out
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        // closing stdin ends the server
+        self.input.take();
+        self.server.take().unwrap().join().unwrap();
+    }
+}
+
+static SCANNED: AtomicU32 = AtomicU32::new(0);
+
+fn has(step: &Json, at: &str) -> bool {
+    step["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["address"] == at)
+}
+
+#[test]
+fn scans_filter_and_undo_in_own_memory() {
+    let at = format!("{:#x}", SCANNED.as_ptr() as usize);
+    let mut s = Live::start();
+    SCANNED.store(0x5ca1_ab1e, Ordering::SeqCst);
+    let first = s.ok(
+        "scan_start",
+        json!({"type": "u32", "condition": "eq", "value": 0x5ca1_ab1e}),
+    );
+    assert!(has(&first, &at), "{first}");
+    SCANNED.store(0x5ca1_ab1f, Ordering::SeqCst);
+    let up = s.ok("scan_filter", json!({"condition": "increased"}));
+    assert!(has(&up, &at), "{up}");
+    let eq = s.ok(
+        "scan_filter",
+        json!({"condition": "eq", "value": "0x5ca1ab1f"}),
+    );
+    assert!(has(&eq, &at));
+    assert_eq!(s.ok("scan_undo", json!({}))["count"], up["count"]);
+    let page = s.ok("scan_results", json!({"limit": 10}));
+    let mine = page["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["address"] == at);
+    assert_eq!(mine.unwrap()["now"], json!(0x5ca1_ab1f));
+
+    // an unknown value goes through a snapshot file first
+    let snap = s.ok("scan_start", json!({"type": "u32", "condition": "unknown"}));
+    assert_eq!(snap["snapshot"], true);
+    SCANNED.store(0x5ca1_ab20, Ordering::SeqCst);
+    s.ok("scan_filter", json!({"condition": "changed"}));
+    let found = s.ok(
+        "scan_filter",
+        json!({"condition": "eq", "value": 0x5ca1_ab20}),
+    );
+    assert!(has(&found, &at), "{found}");
+}

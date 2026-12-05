@@ -3,7 +3,11 @@
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
-use mat::{Expr, Guess, Process, Progress, Value, ValueType, module_label};
+use mat::{
+    Cond, Expr, Guess, Process, Progress, ScanOptions, Scope, Value, ValueType, module_label,
+};
+
+use crate::search::{Search, Step};
 use serde_json::{Value as Json, json};
 
 /// Most target memory one call returns, in bytes.
@@ -13,7 +17,9 @@ const PAGE_MAX: usize = 1000;
 
 /// State kept between calls.
 #[derive(Default)]
-pub struct Tools {}
+pub struct Tools {
+    search: Search,
+}
 
 /// Every tool's definition, in a fixed order.
 pub fn list() -> Vec<Json> {
@@ -61,6 +67,38 @@ pub fn list() -> Vec<Json> {
             json!({"target": target(), "address": addr(), "length": bytes(256)}),
             &["target", "address"],
         ),
+        tool(
+            "scan_start",
+            "Start a scan of a process for values of a type: eq or range for a value you can see, unknown to snapshot memory for one you can't. Replaces the current scan.",
+            json!({"target": target(), "type": kind(),
+                   "condition": {"type": "string", "enum": ["eq", "range", "unknown"]},
+                   "value": value(), "min": value(), "max": value(),
+                   "tolerance": {"type": "number", "description": "Match floats within this distance for eq"},
+                   "scope": {"type": "string", "enum": ["writable", "all"], "description": "Regions to scan, default writable"},
+                   "module": {"type": "string", "description": "Scan only this module's image"},
+                   "align": {"type": "integer", "description": "Bytes between candidates, default the value size"}}),
+            &["target", "condition"],
+        ),
+        tool(
+            "scan_filter",
+            "Keep the scan's candidates that match a condition now. ne, gt and lt compare with value, changed, unchanged, increased, decreased and delta with the last step.",
+            json!({"condition": {"type": "string", "enum": ["eq", "ne", "gt", "lt", "range", "changed", "unchanged", "increased", "decreased", "delta"]},
+                   "value": value(), "min": value(), "max": value(),
+                   "tolerance": {"type": "number", "description": "Match floats within this distance for eq"}}),
+            &["condition"],
+        ),
+        tool(
+            "scan_undo",
+            "Step the scan back to before its last filter (five steps are kept).",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "scan_results",
+            "A page of the scan's candidates with their saved and current values, or only the count while the scan is still a snapshot.",
+            json!({"offset": offset(), "limit": limit()}),
+            &[],
+        ),
     ]
 }
 
@@ -90,6 +128,10 @@ fn kind() -> Json {
     json!({"type": "string", "enum": ValueType::ALL.map(ValueType::name), "description": "Value type, default f32"})
 }
 
+fn value() -> Json {
+    json!({"type": ["number", "string"], "description": "A number, or a string for hex (0x10) or exact 64-bit values"})
+}
+
 fn offset() -> Json {
     json!({"type": "integer", "description": "Entries to skip, default 0"})
 }
@@ -110,7 +152,6 @@ impl Tools {
         args: &Json,
         progress: &Arc<Progress>,
     ) -> anyhow::Result<Json> {
-        let _ = progress;
         match name {
             "list_processes" => list_processes(args),
             "list_modules" => list_modules(args),
@@ -119,6 +160,29 @@ impl Tools {
             "read_values" => read_values(args),
             "resolve" => resolve(args),
             "inspect" => inspect(args),
+            "scan_start" => {
+                let p = open(args)?;
+                let ty = value_type(args)?;
+                let opts = ScanOptions {
+                    scope: match (args["module"].as_str(), args["scope"].as_str()) {
+                        (Some(m), _) => Scope::Module(m.to_owned()),
+                        (None, Some("all")) => Scope::All,
+                        _ => Scope::Writable,
+                    },
+                    align: args["align"].as_u64().map(|a| a as usize),
+                    progress: Some(Arc::clone(progress)),
+                    ..Default::default()
+                };
+                let cond = condition(args, ty, true)?;
+                step_json(self.search.start(&p, ty, cond, &opts)?)
+            }
+            "scan_filter" => {
+                let ty = self.search.current()?.ty;
+                let cond = condition(args, ty, false)?.context("a filter needs a condition")?;
+                step_json(self.search.filter(&cond, progress)?)
+            }
+            "scan_undo" => step_json(self.search.undo()?),
+            "scan_results" => scan_results(self.search.current()?, args),
             _ => bail!("no tool {name}"),
         }
     }
@@ -331,4 +395,68 @@ fn inspect(args: &Json) -> anyhow::Result<Json> {
         })
         .collect();
     Ok(json!({"address": hex(at), "slots": slots}))
+}
+
+/// A value argument as text for [`ValueType::parse`].
+fn value_text(args: &Json, key: &str) -> anyhow::Result<String> {
+    match &args[key] {
+        Json::Number(n) => Ok(n.to_string()),
+        Json::String(s) => Ok(s.clone()),
+        _ => bail!("`{key}` must be a number or a string"),
+    }
+}
+
+/// The condition in `args`. A first scan takes eq, range or unknown (`None`), a filter any other.
+fn condition(args: &Json, ty: ValueType, first: bool) -> anyhow::Result<Option<Cond>> {
+    let name = text(args, "condition")?;
+    let v = |key| -> anyhow::Result<Value> { Ok(ty.parse(&value_text(args, key)?)?) };
+    let tolerance = args["tolerance"].as_f64();
+    Ok(Some(match name {
+        "eq" => Cond::near(ty, &value_text(args, "value")?, tolerance)?,
+        "range" => Cond::Range {
+            min: v("min")?,
+            max: v("max")?,
+        },
+        "unknown" if first => return Ok(None),
+        "ne" if !first => Cond::Ne(v("value")?),
+        "gt" if !first => Cond::Gt(v("value")?),
+        "lt" if !first => Cond::Lt(v("value")?),
+        "changed" if !first => Cond::Changed,
+        "unchanged" if !first => Cond::Unchanged,
+        "increased" if !first => Cond::Increased,
+        "decreased" if !first => Cond::Decreased,
+        "delta" if !first => Cond::Delta(ty.parse_wrapping(&value_text(args, "value")?)?),
+        _ => bail!(
+            "{name} is not a condition for {}",
+            if first { "scan_start" } else { "scan_filter" }
+        ),
+    }))
+}
+
+/// A scan step: its count and first candidates.
+fn step_json(s: &Step) -> anyhow::Result<Json> {
+    let shown: Vec<Json> = (s.cands.iter().take(PAGE_DEFAULT))
+        .map(|(a, v)| json!({"address": hex(*a), "value": value_json(v)}))
+        .collect();
+    Ok(
+        json!({"pid": s.pid, "type": s.ty.name(), "count": s.count()?,
+              "snapshot": s.is_snapshot(), "candidates": shown}),
+    )
+}
+
+fn scan_results(s: &Step, args: &Json) -> anyhow::Result<Json> {
+    let (offset, limit) = page(args)?;
+    if s.is_snapshot() {
+        return Ok(json!({"count": s.count()?, "snapshot": true, "candidates": []}));
+    }
+    let rows = &s.cands[offset.min(s.cands.len())..(offset + limit).min(s.cands.len())];
+    capped(rows.len() * s.ty.size() * 2)?;
+    let addrs: Vec<usize> = rows.iter().map(|&(a, _)| a).collect();
+    let now = Process::open(s.pid)?.read_values(&addrs, s.ty)?;
+    let rows: Vec<Json> = (rows.iter().zip(now))
+        .map(|(&(a, saved), now)| {
+            json!({"address": hex(a), "saved": value_json(&saved), "now": now.as_ref().map(value_json)})
+        })
+        .collect();
+    Ok(json!({"count": s.cands.len(), "snapshot": false, "candidates": rows}))
 }

@@ -119,6 +119,17 @@ impl ValueType {
     }
 }
 
+impl ValueType {
+    /// [`ValueType::parse`], but a negative integer wraps for unsigned types, as subtraction does, so a delta of -1 works for a u8.
+    pub fn parse_wrapping(self, s: &str) -> Result<Value> {
+        self.parse(s).or_else(|e| {
+            let neg: i128 = s.parse().map_err(|_| e)?;
+            let bits = (neg as u64) & (u64::MAX >> (64 - 8 * self.size()));
+            self.parse(&bits.to_string())
+        })
+    }
+}
+
 impl FromStr for ValueType {
     type Err = Error;
     fn from_str(s: &str) -> Result<Self> {
@@ -258,6 +269,27 @@ pub enum Cond {
 }
 
 impl Cond {
+    /// `Eq` on `value`, or with a `tolerance` a range around it, which only floats allow.
+    pub fn near(ty: ValueType, value: &str, tolerance: Option<f64>) -> Result<Cond> {
+        let v = ty.parse(value)?;
+        let Some(t) = tolerance else {
+            return Ok(Cond::Eq(v));
+        };
+        if !ty.is_float() {
+            return Err(Error::Invalid(format!(
+                "a tolerance only applies to f32 and f64, not {ty}"
+            )));
+        }
+        let x: f64 = value.parse().map_err(|e| Error::Parse {
+            input: value.to_owned(),
+            reason: format!("{e}"),
+        })?;
+        Ok(Cond::Range {
+            min: ty.parse(&(x - t).to_string())?,
+            max: ty.parse(&(x + t).to_string())?,
+        })
+    }
+
     /// Whether the condition needs a previous value.
     pub fn needs_old(&self) -> bool {
         !matches!(
@@ -370,6 +402,11 @@ mod tests {
         );
         assert!(Cond::Eq(one).validate(ValueType::U32).is_err());
         assert!(range(one, two).matches(None, two));
+        assert_eq!(ValueType::U8.parse_wrapping("-1").unwrap(), Value::U8(255));
+        assert!(ValueType::U8.parse_wrapping("x").is_err());
+        let near = Cond::near(ValueType::F32, "10", Some(0.5)).unwrap();
+        assert!(near.matches(None, Value::F32(10.4)) && !near.matches(None, Value::F32(10.6)));
+        assert!(Cond::near(ValueType::I32, "10", Some(1.0)).is_err());
         assert!(Cond::Ne(one).matches(None, two) && !Cond::Ne(one).matches(None, one));
         assert!(Cond::Gt(one).matches(None, two) && !Cond::Gt(two).matches(None, two));
         assert!(Cond::Lt(two).matches(None, one) && !Cond::Lt(one).matches(None, one));
