@@ -7,7 +7,7 @@ Do not add a write tool until the user has extended rule 1 to `mat_mcp`.
 ## Scope
 
 The `mat-mcp` binary is an MCP server over stdio for the [`mat` library](../mat/AGENTS.md).
-`main.rs` sets up logging, `rpc.rs` speaks the protocol and `tools.rs` holds one schema and one handler function per tool.
+`main.rs` sets up logging, `rpc.rs` speaks the protocol, `tools.rs` holds one schema and one handler function per tool and `search.rs` keeps the scan between calls.
 Anything that touches the target process goes through the library.
 
 ## Protocol
@@ -43,8 +43,19 @@ When a call carries `_meta.progressToken`, the server sends `notifications/progr
 | `read_values` | `resolve_cached`, `read_bytes` |
 | `resolve` | `resolve` |
 | `inspect` | `inspect` |
+| `scan_start` | `scan`, `dump` |
+| `scan_filter` | `filter`, `filter_snapshot` |
+| `scan_undo` | (search) |
+| `scan_results` | `read_values` |
 
 Every tool is annotated `readOnlyHint: true` and `openWorldHint: false`.
+
+## Search
+
+The scan lives in memory, like the CLI's session file: the current step and five to undo, each a candidate list or a snapshot file.
+`filter` borrows the current step's list, so steps are never copied, and a snapshot becomes a list once at most 100 000 candidates are left.
+A filter refuses a process whose start time changed, because a new process reused the pid.
+Snapshots live in a temp dir only the user can read, one per search; a snapshot file is deleted when its step leaves the history, and the dir when the server exits.
 
 ## Tests
 

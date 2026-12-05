@@ -1,6 +1,7 @@
 //! `mat-mcp`: an MCP server over stdio for the `mat` library. It never writes to a target (see AGENTS.md).
 
 mod rpc;
+mod search;
 #[cfg(test)]
 mod tests;
 mod tools;

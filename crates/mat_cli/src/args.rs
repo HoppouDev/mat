@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
 use mat::{Cond, Expr, Pattern, ScanOptions, Scope, ValueType};
 
@@ -325,18 +325,7 @@ pub enum FilterCond {
 }
 
 pub fn eq_cond(ty: ValueType, value: &str, tolerance: Option<f64>) -> anyhow::Result<Cond> {
-    let v = ty.parse(value)?;
-    Ok(match tolerance {
-        None => Cond::Eq(v),
-        Some(_) if !ty.is_float() => bail!("--tolerance only applies to f32 and f64"),
-        Some(t) => {
-            let x: f64 = value.parse()?;
-            Cond::Range {
-                min: ty.parse(&(x - t).to_string())?,
-                max: ty.parse(&(x + t).to_string())?,
-            }
-        }
-    })
+    Ok(Cond::near(ty, value, tolerance)?)
 }
 
 impl FilterCond {
@@ -354,15 +343,10 @@ impl FilterCond {
             FilterCond::Unchanged => Cond::Unchanged,
             FilterCond::Increased => Cond::Increased,
             FilterCond::Decreased => Cond::Decreased,
-            FilterCond::Delta { delta } => {
-                let d = ty.parse(delta).ok().or_else(|| {
-                    // a negative delta wraps for unsigned types, as subtraction does
-                    let neg: i128 = delta.parse().ok()?;
-                    let bits = (neg as u64) & (u64::MAX >> (64 - 8 * ty.size()));
-                    ty.parse(&bits.to_string()).ok()
-                });
-                Cond::Delta(d.with_context(|| format!("bad {ty} delta {delta}"))?)
-            }
+            FilterCond::Delta { delta } => Cond::Delta(
+                ty.parse_wrapping(delta)
+                    .with_context(|| format!("bad {ty} delta {delta}"))?,
+            ),
         })
     }
 }
