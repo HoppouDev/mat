@@ -7,6 +7,7 @@ mod error;
 mod expr;
 mod image;
 mod pattern;
+mod procs;
 mod progress;
 mod ptrscan;
 mod scan;
@@ -27,6 +28,7 @@ pub use dump::offset_to_addr;
 pub use error::{Error, Result};
 pub use expr::Expr;
 pub use pattern::Pattern;
+pub use procs::{ProcessInfo, processes};
 pub use progress::Progress;
 pub use ptrscan::PtrScanOptions;
 pub use scan::{Runs, ScanOptions, Scope};
@@ -113,7 +115,7 @@ impl Process {
 
     /// Opens the one process named `name`, ignoring case. Linux matches comm, exe and `argv[0]`.
     pub fn find(name: &str) -> Result<Self> {
-        match sys::find_pids(name)?.as_slice() {
+        match procs::find_pids(name)?.as_slice() {
             [pid] => Process::open(*pid),
             [] => Err(Error::NoProcess(name.to_owned())),
             pids => Err(Error::AmbiguousProcess {

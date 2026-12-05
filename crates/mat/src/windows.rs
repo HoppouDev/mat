@@ -19,8 +19,8 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
 };
 
-use crate::Region;
 use crate::error::{Error, Fatal, Result};
+use crate::{ProcessInfo, Region};
 
 const READ_ACCESS: u32 = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
 // WriteProcessMemory queries protections itself and may change them without query rights
@@ -191,6 +191,6 @@ pub fn exe_name(_pid: i32) -> Option<String> {
 }
 
 /// Needs `CreateToolhelp32Snapshot`, not allowed by the Windows hard rules yet.
-pub fn find_pids(_name: &str) -> Result<Vec<i32>> {
-    Err(Error::Unsupported("finding a process by name"))
+pub fn processes() -> Result<Vec<ProcessInfo>> {
+    Err(Error::Unsupported("listing processes"))
 }
