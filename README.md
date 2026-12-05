@@ -15,6 +15,8 @@ Writes only go to memory the target already has mapped writable, and the target 
 ## Build
 
 ```bash
+git clone https://github.com/HoppouDev/mat
+cd mat
 cargo build --release
 ```
 
@@ -96,6 +98,13 @@ mat sig app module.dll "48 8B 05 ?? ?? ?? ??" --rip 3,7
 > Dump and snapshot files contain the target's memory, which can include credentials
 
 ## Library
+
+Add it to your `Cargo.toml` from this repository:
+
+```toml
+[dependencies]
+mat = { git = "https://github.com/HoppouDev/mat" }
+```
 
 ```rust
 use mat::{Expr, Process};
