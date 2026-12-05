@@ -116,7 +116,7 @@ impl Process {
                 let id = nodes.len() - 1;
                 match module_offset(&mods, loc) {
                     Some((md, off)) => {
-                        paths.push(chain(&nodes, id, md.name(), off));
+                        paths.push(chain(&nodes, id, md.name().into_owned(), off));
                         if paths.len() >= opts.limit {
                             progress::finish(progress);
                             return Ok(());
