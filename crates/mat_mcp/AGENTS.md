@@ -1,0 +1,52 @@
+# AGENTS.md: `mat_mcp`
+
+The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../AGENTS.md#hard-rules-windows) apply.
+`mat_mcp` never writes to a target: hard rule 1 allows writes only through the library's write methods, and in the CLI only in `mat write`, so it does not cover this crate.
+Do not add a write tool until the user has extended rule 1 to `mat_mcp`.
+
+## Scope
+
+The `mat-mcp` binary is an MCP server over stdio for the [`mat` library](../mat/AGENTS.md).
+`main.rs` sets up logging, `rpc.rs` speaks the protocol and `tools.rs` holds one schema and one handler function per tool.
+Anything that touches the target process goes through the library.
+
+## Protocol
+
+Messages are JSON-RPC 2.0, one per line with no embedded newlines; stdout carries only MCP messages and logs go to stderr.
+The server exits when stdin closes.
+It serves two protocol eras, as the 2026-07-28 spec allows:
+
+- 2026-07-28 (stateless): every request carries `_meta["io.modelcontextprotocol/protocolVersion"]` and `_meta["io.modelcontextprotocol/clientCapabilities"]`.
+  A request missing them gets `-32602`, another version gets `-32022` with `data.supported` and `data.requested`.
+  `server/discover` answers with the supported versions, capabilities and `instructions`.
+  Results carry `resultType: "complete"` and `serverInfo` in `_meta`, and `tools/list` and `server/discover` add `ttlMs` and `cacheScope`.
+- 2025-11-25: `initialize` answers with `protocolVersion: "2025-11-25"` and switches the process to legacy semantics, where requests carry no version `_meta` and `ping` works.
+
+A stdin reader thread hands requests to one worker that runs them in order.
+`notifications/cancelled` cancels the running call's `Progress`, and that call gets no reply.
+When a call carries `_meta.progressToken`, the server sends `notifications/progress` at most every 500 ms, only when the count grew.
+
+## Limits
+
+- A call returns at most 4096 bytes of target memory, counting raw bytes, typed values and inspect text.
+  Addresses and pointer chains don't count.
+- Lists default to 50 entries and return at most 1000, with the total count.
+- There is no dump tool, because a dump is only useful for its contents, which hard rule 4 keeps on this machine.
+- `list_processes` leaves out command lines, which can hold secrets.
+
+| Tool | Library call |
+| --- | --- |
+| `list_processes` | `processes()` |
+| `list_modules` | `modules()` |
+| `list_regions` | `readable_regions()` |
+| `read_memory` | `read_runs` |
+| `read_values` | `resolve_cached`, `read_bytes` |
+| `resolve` | `resolve` |
+| `inspect` | `inspect` |
+
+Every tool is annotated `readOnlyHint: true` and `openWorldHint: false`.
+
+## Tests
+
+Tests feed JSON-RPC lines to `rpc::serve` and check the replies.
+Like the library's tests, they only ever target the test process's own pid.

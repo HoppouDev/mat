@@ -165,6 +165,24 @@ let worker = std::thread::spawn(move || p.scan(ValueType::I32, &Cond::Eq(Value::
 - `mat::processes()` lists processes for a picker.
 - A GUI binary needs the same `setcap` as `mat` (see [Permissions](#permissions)).
 
+## MCP server
+
+`mat-mcp` lets an MCP client, such as an AI agent, use mat's reads, scans, pointer scans, disassembly and signatures.
+It never writes to the target.
+
+```bash
+cargo build --release
+sudo setcap cap_sys_ptrace=ep target/release/mat-mcp
+```
+
+Add it to your client as a stdio server, for example `{"command": "/path/to/mat/target/release/mat-mcp"}`.
+It speaks MCP 2026-07-28 and also serves 2025-11-25 clients.
+Check that it can read a target when your client starts it, because a sandbox that sets no_new_privs drops file capabilities.
+
+> [!CAUTION]
+> Everything a tool returns goes to the model provider.
+> A call returns at most 4 KiB of target memory and there is no dump tool, but that memory can still hold secrets, so only point it at programs whose memory you would share.
+
 ## Development
 
 See [AGENTS.md](AGENTS.md) for the rules every change follows and the layout.

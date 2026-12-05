@@ -245,6 +245,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mat_mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mat",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
