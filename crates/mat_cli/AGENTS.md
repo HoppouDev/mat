@@ -22,7 +22,7 @@ Wherever an address is taken, it is an address expression such as `0x7f00`, `mod
 | `mat dump <target> [-o file]` | Write every readable region to one file (default `dump.bin`) |
 | `mat offset <file> <offset>` | Translate a byte offset in a dump file to the process address |
 | `mat scan <target> eq\|range\|unknown …` | Start a session: values of `-t` type (default `f32`) that match, or a snapshot for an unknown value |
-| `mat filter <cond>` | Narrow the session: `eq`, `range`, `changed`, `unchanged`, `increased`, `decreased`, `delta <d>` |
+| `mat filter <cond>` | Narrow the session: `eq`, `ne`, `gt`, `lt`, `range`, `changed`, `unchanged`, `increased`, `decreased`, `delta <d>` |
 | `mat undo` | Step the session back to before the last `scan` or `filter` (five steps are kept) |
 | `mat status` | Show the session's process, type and candidate count |
 | `mat find <target> <pattern>` | Find hex bytes with `??` wildcards, or text with `--text`/`--utf16` |

@@ -239,6 +239,12 @@ pub enum Cond {
     Eq(Value),
     /// Value is now in [min, max]
     Range { min: Value, max: Value },
+    /// Value now differs from this numerically
+    Ne(Value),
+    /// Value is now larger than this
+    Gt(Value),
+    /// Value is now smaller than this
+    Lt(Value),
     /// Value's bits differ from the last scan/filter
     Changed,
     /// Value's bits are the same as at the last scan/filter
@@ -254,7 +260,10 @@ pub enum Cond {
 impl Cond {
     /// Whether the condition needs a previous value.
     pub fn needs_old(&self) -> bool {
-        !matches!(self, Cond::Eq(_) | Cond::Range { .. })
+        !matches!(
+            self,
+            Cond::Eq(_) | Cond::Range { .. } | Cond::Ne(_) | Cond::Gt(_) | Cond::Lt(_)
+        )
     }
 
     /// Checks value types and that a range is not empty.
@@ -268,6 +277,13 @@ impl Cond {
         };
         match self {
             Cond::Eq(v) | Cond::Delta(v) => check(v),
+            Cond::Ne(v) | Cond::Gt(v) | Cond::Lt(v) => {
+                check(v)?;
+                match v.partial_cmp_num(*v) {
+                    Some(_) => Ok(()),
+                    None => Err(Error::Invalid(format!("{v} can't be compared"))), // NaN
+                }
+            }
             Cond::Range { min, max } => {
                 check(min)?;
                 check(max)?;
@@ -289,6 +305,9 @@ impl Cond {
                 matches!(ord(*min), Some(Ordering::Greater | Ordering::Equal))
                     && matches!(ord(*max), Some(Ordering::Less | Ordering::Equal))
             }
+            (Cond::Ne(v), _) => ord(*v) != Some(Ordering::Equal),
+            (Cond::Gt(v), _) => ord(*v) == Some(Ordering::Greater),
+            (Cond::Lt(v), _) => ord(*v) == Some(Ordering::Less),
             (Cond::Changed, Some(o)) => !new.same_bits(o),
             (Cond::Unchanged, Some(o)) => new.same_bits(o),
             (Cond::Increased, Some(o)) => ord(o) == Some(Ordering::Greater),
@@ -351,5 +370,12 @@ mod tests {
         );
         assert!(Cond::Eq(one).validate(ValueType::U32).is_err());
         assert!(range(one, two).matches(None, two));
+        assert!(Cond::Ne(one).matches(None, two) && !Cond::Ne(one).matches(None, one));
+        assert!(Cond::Gt(one).matches(None, two) && !Cond::Gt(two).matches(None, two));
+        assert!(Cond::Lt(two).matches(None, one) && !Cond::Lt(one).matches(None, one));
+        assert!(!Cond::Ne(one).needs_old() && !Cond::Lt(one).needs_old());
+        assert!(Cond::Ne(nan).validate(ValueType::F32).is_err());
+        assert!(Cond::Gt(Value::F32(1.0)).validate(ValueType::F32).is_ok());
+        assert!(!Cond::Gt(Value::F32(1.0)).matches(None, nan));
     }
 }

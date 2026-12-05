@@ -249,6 +249,21 @@ pub enum FilterCond {
         #[arg(allow_negative_numbers = true)]
         max: String,
     },
+    /// Value is now not <value>
+    Ne {
+        #[arg(allow_negative_numbers = true)]
+        value: String,
+    },
+    /// Value is now larger than <value>
+    Gt {
+        #[arg(allow_negative_numbers = true)]
+        value: String,
+    },
+    /// Value is now smaller than <value>
+    Lt {
+        #[arg(allow_negative_numbers = true)]
+        value: String,
+    },
     /// Value differs from the last scan/filter
     Changed,
     /// Value is the same as the last scan/filter
@@ -287,6 +302,9 @@ impl FilterCond {
                 min: ty.parse(min)?,
                 max: ty.parse(max)?,
             },
+            FilterCond::Ne { value } => Cond::Ne(ty.parse(value)?),
+            FilterCond::Gt { value } => Cond::Gt(ty.parse(value)?),
+            FilterCond::Lt { value } => Cond::Lt(ty.parse(value)?),
             FilterCond::Changed => Cond::Changed,
             FilterCond::Unchanged => Cond::Unchanged,
             FilterCond::Increased => Cond::Increased,
@@ -360,5 +378,8 @@ mod tests {
         assert!(d.matches(Some(Value::U8(5)), Value::U8(4)));
         let d = down.to_cond(ValueType::I32, None).unwrap();
         assert!(d.matches(Some(Value::I32(5)), Value::I32(4)));
+        let below = FilterCond::Lt { value: "-3".into() };
+        let lt = below.to_cond(ValueType::I32, None).unwrap();
+        assert!(lt.matches(None, Value::I32(-4)) && !lt.matches(None, Value::I32(-3)));
     }
 }
