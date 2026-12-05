@@ -1,0 +1,76 @@
+//! Guesses what each pointer-sized slot of memory holds, for exploring structs.
+
+use crate::error::Result;
+use crate::{Process, Region};
+
+/// What a pointer-sized slot most likely holds. Callers decode the slot from the bytes [`Process::inspect`] returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guess {
+    /// Some byte of the slot could not be read.
+    Unreadable,
+    /// A pointer into a readable region.
+    Pointer(usize),
+    /// Printable ASCII, possibly ending in NULs.
+    Text,
+    /// Each 4-byte half is a plausible f32.
+    Floats,
+    /// Anything else, best read as integers.
+    Ints,
+}
+
+impl Process {
+    /// The bytes at `addr` and one guess per whole pointer-sized slot in them.
+    pub fn inspect(&self, addr: usize, len: usize) -> Result<(Vec<u8>, Vec<Guess>)> {
+        let (bytes, runs) = self.read_runs(addr, len)?;
+        let regions = self.readable_regions()?;
+        let size = self.ptr_size;
+        let guesses = (bytes.chunks_exact(size).enumerate())
+            .map(|(i, slot)| {
+                let off = i * size;
+                match runs.iter().any(|&(a, b)| a <= off && off + size <= b) {
+                    true => guess(slot, &regions),
+                    false => Guess::Unreadable,
+                }
+            })
+            .collect();
+        Ok((bytes, guesses))
+    }
+}
+
+/// `regions` must be sorted by address, as the platforms list them.
+fn guess(slot: &[u8], regions: &[Region]) -> Guess {
+    let v = match slot.len() {
+        4 => u32::from_ne_bytes(slot.try_into().unwrap()) as usize,
+        _ => u64::from_ne_bytes(slot.try_into().unwrap()) as usize,
+    };
+    let i = regions.partition_point(|r| r.end <= v);
+    if regions.get(i).is_some_and(|r| r.start <= v) {
+        return Guess::Pointer(v);
+    }
+    if is_text(slot) {
+        return Guess::Text;
+    }
+    let halves = || {
+        slot.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| f32::from_ne_bytes(b))
+    };
+    if halves().all(plausible) && halves().any(|x| x != 0.0) {
+        return Guess::Floats;
+    }
+    Guess::Ints
+}
+
+/// Printable ASCII filling at least half the slot, then only NULs.
+fn is_text(slot: &[u8]) -> bool {
+    let n = (slot.iter())
+        .take_while(|b| b.is_ascii_graphic() || **b == b' ')
+        .count();
+    n * 2 >= slot.len() && slot[n..].iter().all(|&b| b == 0)
+}
+
+/// Zero or a normal float of everyday size, which the bits of most integers and pointers are not.
+fn plausible(x: f32) -> bool {
+    x == 0.0 || (x.is_normal() && (1e-3..=1e7).contains(&x.abs()))
+}

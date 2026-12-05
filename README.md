@@ -91,6 +91,7 @@ mat sig app module.dll "48 8B 05 ?? ?? ?? ??" --rip 3,7
 | `mat modules <target>` | Loaded modules with base and size |
 | `mat ps [name]` | Processes with their command lines, or only those `name` matches |
 | `mat read <target> <addr>` | Hex dump (`??` where unreadable), or values with `-t` |
+| `mat inspect <target> <addr>` | Each pointer-sized slot as its likely pointer, floats, integers or text |
 | `mat write <target> <addr> <value>` | Write one value of `-t` type (default `f32`) |
 | `mat find <target> <pattern>` | Byte patterns with `??` wildcards, or `--text`/`--utf16` |
 | `mat refs <target> <addr>` | Pointers into the bytes before `addr` |

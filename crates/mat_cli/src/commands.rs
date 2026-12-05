@@ -5,13 +5,15 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use clap::CommandFactory;
-use mat::{Cond, Expr, Pattern, Process, PtrScanOptions, ScanOptions, Scope, Value, ValueType};
+use mat::{
+    Cond, Expr, Guess, Pattern, Process, PtrScanOptions, ScanOptions, Scope, Value, ValueType,
+};
 use serde_json::{Value as Json, json};
 
 use crate::args::{Cli, FilterCond, ScanArgs, ScanCond, Target, eq_cond};
 use crate::output::{
-    SHOW, hex, hexdump, joined, module_label, perms, print_json, readable, report, value_json,
-    with_progress,
+    SHOW, describe, hex, hexdump, joined, module_label, perms, print_json, readable, report,
+    value_json, with_progress,
 };
 use crate::session::{self, Session, new_snapshot_path, push_history, with_suffix};
 
@@ -152,6 +154,33 @@ pub fn read(
                 hexdump(at, &bytes, &runs);
             }
         }
+    }
+    Ok(())
+}
+
+pub fn inspect(ctx: &Ctx, target: &Target, addr: &Expr, len: usize) -> anyhow::Result<()> {
+    let p = ctx.open(target)?;
+    let at = *p.resolve(addr)?.last().unwrap();
+    let mods = p.modules()?;
+    let (bytes, guesses) = p.inspect(at, len)?;
+    let size = p.ptr_size();
+    let rows = guesses.iter().enumerate().map(|(i, &g)| {
+        let slot = &bytes[i * size..(i + 1) * size];
+        let hex: Vec<String> = match g {
+            Guess::Unreadable => vec!["??".into(); size],
+            _ => slot.iter().map(|b| format!("{b:02x}")).collect(),
+        };
+        (i * size, hex.join(" "), describe(g, slot, &mods))
+    });
+    if ctx.json {
+        let rows: Vec<Json> = rows
+            .map(|(off, hex, what)| json!({"offset": off, "bytes": hex, "guess": what}))
+            .collect();
+        print_json(&json!({"address": hex(at), "slots": rows}));
+        return Ok(());
+    }
+    for (off, hex, what) in rows {
+        println!("+{off:#06x}  {hex}  {what}");
     }
     Ok(())
 }
