@@ -1,0 +1,291 @@
+//! MCP over stdio: one JSON-RPC message per line. Serves 2026-07-28 clients statelessly and 2025-11-25 clients after `initialize`.
+
+use std::io::{BufRead, Write};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use mat::Progress;
+use serde_json::{Value as Json, json};
+
+use crate::tools::{self, Tools};
+
+/// The stateless revision, with per-request `_meta` and `server/discover`.
+pub const MODERN: &str = "2026-07-28";
+/// The last revision with an `initialize` handshake.
+pub const LEGACY: &str = "2025-11-25";
+const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const CAPS_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+const INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
+
+const PARSE_ERROR: i64 = -32700;
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+const UNSUPPORTED_VERSION: i64 = -32022;
+
+/// The tool list only changes with a new binary and holds no user data.
+const LIST_TTL_MS: u64 = 3_600_000;
+const PROGRESS_EVERY: Duration = Duration::from_millis(500);
+
+const INSTRUCTIONS: &str = "Reads another process's memory. Addresses are expressions: 0x7f00, module.dll+0x10, and [x] reads the pointer at x, as in [[module.dll+0x10]+0x8]+0x48. To find a value: scan_start with eq and the value you see, change it in the program, then scan_filter (eq, changed, decreased, ...) until few candidates remain. pointer_scan the address for chains from a static, and after restarting the program find the value again and pointer_verify. make_signature on a chain's static root gives code signatures that survive rebuilds, and find with module, pattern and rip or abs resolves the static again. Every call returns at most 4096 bytes of target memory.";
+
+struct RpcError {
+    code: i64,
+    message: String,
+    data: Option<Json>,
+}
+
+impl RpcError {
+    fn new(code: i64, message: impl Into<String>) -> Self {
+        RpcError {
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
+}
+
+/// The running tool call, so a cancel read by the input thread can reach it.
+type Running = Mutex<Option<(Json, Arc<Progress>)>>;
+
+/// Serves `input` until it closes and returns `out`. Calls run one at a time, in order.
+pub fn serve<R: BufRead, W: Write + Send>(input: R, out: W) -> anyhow::Result<W> {
+    let out = Mutex::new(out);
+    let running: Running = Mutex::new(None);
+    let (send, requests) = channel::<Json>();
+    std::thread::scope(|s| -> anyhow::Result<()> {
+        let (out, running) = (&out, &running);
+        s.spawn(move || {
+            let mut server = Server {
+                out,
+                running,
+                legacy: false,
+                tools: Tools::default(),
+            };
+            for req in requests {
+                server.handle(&req);
+            }
+        });
+        for line in input.lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Json>(&line) {
+                Err(e) => write(
+                    out,
+                    &failure(&Json::Null, RpcError::new(PARSE_ERROR, e.to_string())),
+                ),
+                Ok(msg) if msg["method"] == "notifications/cancelled" => {
+                    cancel(running, &msg["params"]["requestId"]);
+                }
+                Ok(msg) => send.send(msg)?,
+            }
+        }
+        drop(send);
+        Ok(())
+    })?;
+    Ok(out.into_inner().unwrap())
+}
+
+/// Cancels the running call if it is `id`.
+fn cancel(running: &Running, id: &Json) {
+    if let Some((current, progress)) = running.lock().unwrap().as_ref()
+        && current == id
+    {
+        progress.cancel();
+    }
+}
+
+/// Writes one message as one line.
+fn write<W: Write>(out: &Mutex<W>, msg: &Json) {
+    let mut out = out.lock().unwrap();
+    if let Err(e) = writeln!(out, "{msg}").and_then(|()| out.flush()) {
+        tracing::warn!("writing a reply failed: {e}");
+    }
+}
+
+fn failure(id: &Json, e: RpcError) -> Json {
+    let mut error = json!({"code": e.code, "message": e.message});
+    if let Some(data) = e.data {
+        error["data"] = data;
+    }
+    json!({"jsonrpc": "2.0", "id": id, "error": error})
+}
+
+fn server_info() -> Json {
+    json!({"name": "mat-mcp", "version": env!("CARGO_PKG_VERSION")})
+}
+
+/// Whether a request is modern, from its `_meta`. Legacy requests only count after `initialize`.
+fn era(params: &Json, legacy: bool) -> Result<bool, RpcError> {
+    let meta = &params["_meta"];
+    match meta.get(VERSION_KEY).and_then(Json::as_str) {
+        Some(MODERN) if meta.get(CAPS_KEY).is_some() => Ok(true),
+        Some(MODERN) => Err(RpcError::new(
+            INVALID_PARAMS,
+            format!("_meta needs {CAPS_KEY}"),
+        )),
+        Some(v) => Err(RpcError {
+            code: UNSUPPORTED_VERSION,
+            message: "Unsupported protocol version".into(),
+            data: Some(json!({"supported": [MODERN], "requested": v})),
+        }),
+        None if legacy => Ok(false),
+        None => Err(RpcError::new(
+            INVALID_PARAMS,
+            format!("_meta needs {VERSION_KEY}, or send initialize first"),
+        )),
+    }
+}
+
+/// Adds the fields every 2026-07-28 result carries.
+fn stamp(result: &mut Json) {
+    result["resultType"] = json!("complete");
+    result["_meta"] = json!({INFO_KEY: server_info()});
+}
+
+/// Adds the caching fields of 2026-07-28 list and discover results.
+fn cacheable(result: &mut Json) {
+    result["ttlMs"] = json!(LIST_TTL_MS);
+    result["cacheScope"] = json!("public");
+}
+
+struct Server<'a, W> {
+    out: &'a Mutex<W>,
+    running: &'a Running,
+    legacy: bool,
+    tools: Tools,
+}
+
+impl<W: Write + Send> Server<'_, W> {
+    fn handle(&mut self, req: &Json) {
+        // notifications such as notifications/initialized need no reply
+        let Some(id) = req.get("id") else { return };
+        let method = req["method"].as_str().unwrap_or_default();
+        match self.dispatch(method, &req["params"], id) {
+            Some(Ok(result)) => write(
+                self.out,
+                &json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            ),
+            Some(Err(e)) => write(self.out, &failure(id, e)),
+            None => {}
+        }
+    }
+
+    /// The reply to a request, or `None` for a cancelled call.
+    fn dispatch(
+        &mut self,
+        method: &str,
+        params: &Json,
+        id: &Json,
+    ) -> Option<Result<Json, RpcError>> {
+        match method {
+            "initialize" => {
+                self.legacy = true;
+                return Some(Ok(json!({
+                    "protocolVersion": LEGACY,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": server_info(),
+                    "instructions": INSTRUCTIONS,
+                })));
+            }
+            "ping" if self.legacy => return Some(Ok(json!({}))),
+            _ => {}
+        }
+        let modern = match era(params, self.legacy) {
+            Ok(m) => m,
+            Err(e) => return Some(Err(e)),
+        };
+        let mut result = match method {
+            "server/discover" if modern => {
+                let mut r = json!({
+                    "supportedVersions": [MODERN],
+                    "capabilities": {"tools": {}},
+                    "instructions": INSTRUCTIONS,
+                });
+                cacheable(&mut r);
+                r
+            }
+            "tools/list" => {
+                let mut r = json!({"tools": tools::list()});
+                if modern {
+                    cacheable(&mut r);
+                }
+                r
+            }
+            "tools/call" => match self.call(params, id) {
+                Some(Ok(r)) => r,
+                other => return other,
+            },
+            _ => {
+                let e = RpcError::new(METHOD_NOT_FOUND, format!("no method {method}"));
+                return Some(Err(e));
+            }
+        };
+        if modern {
+            stamp(&mut result);
+        }
+        Some(Ok(result))
+    }
+
+    fn call(&mut self, params: &Json, id: &Json) -> Option<Result<Json, RpcError>> {
+        let name = params["name"].as_str().unwrap_or_default();
+        if !tools::exists(name) {
+            return Some(Err(RpcError::new(
+                INVALID_PARAMS,
+                format!("no tool {name}"),
+            )));
+        }
+        let args = match &params["arguments"] {
+            Json::Null => &json!({}),
+            a => a,
+        };
+        let progress = Arc::new(Progress::default());
+        *self.running.lock().unwrap() = Some((id.clone(), Arc::clone(&progress)));
+        let token = params["_meta"].get("progressToken").cloned();
+        let tools = &mut self.tools;
+        let outcome = with_ticker(self.out, token, &progress, || {
+            tools.call(name, args, &progress)
+        });
+        *self.running.lock().unwrap() = None;
+        // the spec asks for no reply to a cancelled call
+        if progress.is_cancelled() {
+            return None;
+        }
+        let (text, is_error) = match outcome {
+            Ok(v) => (v.to_string(), false),
+            Err(e) => (format!("{e:#}"), true),
+        };
+        Some(Ok(
+            json!({"content": [{"type": "text", "text": text}], "isError": is_error}),
+        ))
+    }
+}
+
+/// Runs `f`, sending `notifications/progress` for `token` while `progress` grows.
+fn with_ticker<W: Write + Send, T>(
+    out: &Mutex<W>,
+    token: Option<Json>,
+    progress: &Progress,
+    f: impl FnOnce() -> T,
+) -> T {
+    let Some(token) = token else { return f() };
+    let (stop, stopped) = channel::<()>();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            let mut last = 0;
+            while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(PROGRESS_EVERY) {
+                let done = progress.done();
+                if done > last {
+                    last = done;
+                    let params = json!({"progressToken": token, "progress": done, "total": progress.total()});
+                    write(out, &json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": params}));
+                }
+            }
+        });
+        let result = f();
+        drop(stop);
+        result
+    })
+}

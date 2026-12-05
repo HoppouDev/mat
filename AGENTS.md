@@ -66,10 +66,11 @@ If you are unsure whether a change violates a rule, treat it as a violation.
 ## Layout
 
 `mat` is a Linux and Windows tool that inspects another process's memory without attaching to it.
-It is a Cargo workspace with two crates, each with its own notes:
+It is a Cargo workspace with three crates, each with its own notes:
 
 - [`crates/mat`](crates/mat/AGENTS.md): the library; all process reading and writing.
 - [`crates/mat_cli`](crates/mat_cli/AGENTS.md): the `mat` binary; arguments, the session file, output, and the one `write` subcommand.
+- [`crates/mat_mcp`](crates/mat_mcp/AGENTS.md): the `mat-mcp` binary, an MCP server over stdio that only reads.
 
 [README.md](README.md) is the user guide; keep it in step with the commands.
 
