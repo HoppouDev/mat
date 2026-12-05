@@ -214,6 +214,28 @@ fn inspect_guesses_pointers_floats_ints_and_text() {
     std::hint::black_box(&sample);
 }
 
+static CODE_TARGET: AtomicU32 = AtomicU32::new(0);
+
+/// Reaches `CODE_TARGET` through a RIP-relative operand on x86-64.
+#[inline(never)]
+fn read_code_target() -> u32 {
+    CODE_TARGET.load(Ordering::Relaxed)
+}
+
+#[test]
+#[cfg(feature = "disasm")]
+fn disassembly_names_the_static_a_function_reads() {
+    let p = me();
+    assert_eq!(read_code_target(), 0);
+    let start = read_code_target as *const () as usize;
+    let (bytes, insns) = p.disassemble(start, 32).unwrap();
+    assert!(!insns.is_empty() && insns.iter().all(|i| i.len > 0 && !i.text.is_empty()));
+    assert_eq!(insns[0].addr, start);
+    assert_eq!(bytes.len(), insns.iter().map(|i| i.len).sum::<usize>());
+    let stat = CODE_TARGET.as_ptr() as usize;
+    assert!(insns.iter().any(|i| i.target == Some(stat)), "{insns:#?}");
+}
+
 static TWICE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
 #[test]

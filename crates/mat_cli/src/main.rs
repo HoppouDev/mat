@@ -33,6 +33,11 @@ fn main() -> anyhow::Result<()> {
             r#type,
         } => commands::read(&ctx, target, addr, *count, *r#type),
         Cmd::Inspect { target, addr, len } => commands::inspect(&ctx, target, addr, *len),
+        Cmd::Disasm {
+            target,
+            addr,
+            count,
+        } => commands::disasm(&ctx, target, addr, *count),
         Cmd::Write {
             target,
             addr,

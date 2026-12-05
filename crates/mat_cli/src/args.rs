@@ -61,6 +61,14 @@ pub enum Cmd {
         #[arg(short = 'n', long, default_value = "0x100", value_parser = parse_num)]
         len: usize,
     },
+    /// Disassemble x86 instructions at an address
+    Disasm {
+        target: Target,
+        addr: Expr,
+        /// Instructions to show
+        #[arg(short = 'n', long, default_value_t = 20)]
+        count: usize,
+    },
     /// Write one value at an address (only to memory already mapped writable)
     Write {
         target: Target,
