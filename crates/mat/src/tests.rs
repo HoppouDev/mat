@@ -168,6 +168,22 @@ fn read_values_mark_unreadable_addresses() {
     assert_eq!(vals, [word(&MARKER[..4]), None, word(&MARKER[4..8])]);
 }
 
+#[test]
+fn resolve_cached_loads_and_reloads_modules() {
+    let p = me();
+    let at = MARKER.as_ptr() as usize;
+    let all = p.modules().unwrap();
+    let (md, off) = module_offset(&all, at).unwrap();
+    let expr = Expr::Add(Box::new(Expr::Module(md.name())), Box::new(Expr::Num(off)));
+    let mut mods = Vec::new();
+    assert_eq!(p.resolve_cached(&mut mods, &expr).unwrap(), [at]);
+    assert!(!mods.is_empty());
+    // a list from before the module was loaded is refreshed
+    let mut stale: Vec<Module> = all.iter().filter(|m| m.path != md.path).cloned().collect();
+    assert_eq!(p.resolve_cached(&mut stale, &expr).unwrap(), [at]);
+    assert_eq!(stale.len(), all.len());
+}
+
 static TWICE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
 #[test]

@@ -48,6 +48,7 @@ A cancelled `pointer_scan` returns the chains found so far instead.
 `Process::pointer_scan` searches backwards from the target with one pass over memory per level, keeping only the pointers whose value is at most `max_offset` below a frontier address, so memory use follows the search rather than the number of pointers in the target.
 A pointer stored inside a module image is a static root and ends a path; a location already reached by a shorter path is not expanded again, which keeps the search from exploding.
 Results are `Expr` chains, shortest first; resolving one again later (with `resolve_with`) is how a chain is checked after a restart.
+Long-running readers use `resolve_cached`, which loads the module list on first use and reloads it once when a module is missing, so a module loaded later is found.
 
 ## Modules and pointer chains
 

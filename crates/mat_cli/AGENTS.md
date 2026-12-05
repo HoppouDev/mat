@@ -27,7 +27,7 @@ Wherever an address is taken, it is an address expression such as `0x7f00`, `mod
 | `mat status` | Show the session's process, type and candidate count |
 | `mat find <target> <pattern>` | Find hex bytes with `??` wildcards, or text with `--text`/`--utf16` |
 | `mat sig <target> <module> <pattern>` | Find a code signature in a module; `--rip <off>,<len>` resolves a RIP-relative operand |
-| `mat watch <target> <addr>` | Print `-n` values of `--type` (default one `f32`) whenever they change, re-resolving pointers each time |
+| `mat watch <target> <addr>...` | Print `-n` values of `--type` (default one `f32`) at each address whenever any change, re-resolving pointers each time and reloading modules when one is missing; `--json` prints one JSON line per change |
 | `mat refs <target> <addr>` | List pointers into `[addr - max-offset, addr]` (`--max-offset`, default `0x1000`); ones inside a module print as `module+offset` and sort first |
 | `mat ptrscan <target> <addr>` | Find pointer chains from static addresses to `addr` (`--depth`, default 4; `--max-offset`, default `0x1000`) and save them to `-o` (default `paths.txt`); `--verify` keeps only saved chains that still lead to `addr`, e.g. after a restart |
 | `mat resolve <target> <addr>` | Print each pointer an expression follows, then `-n` values of `--type` at the result |
