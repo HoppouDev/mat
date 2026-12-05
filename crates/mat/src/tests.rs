@@ -300,6 +300,16 @@ fn signatures_find_a_static_again_through_its_code() {
         );
         assert_eq!(p.resolve_match(s.anchor, s.resolve).unwrap(), stat);
     }
+    // offsets from a caller can't overflow the match address
+    let past = Resolve::Abs { field: 8 };
+    assert!(matches!(
+        p.resolve_match(usize::MAX, past),
+        Err(Error::Overflow(_))
+    ));
+    assert!(matches!(
+        p.rip_target(usize::MAX, 8, 1),
+        Err(Error::Overflow(_))
+    ));
     let code = p.signatures(md, func, None).unwrap();
     assert_eq!((code[0].anchor, code[0].resolve), (func, Resolve::Here));
 }
