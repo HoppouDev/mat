@@ -544,7 +544,8 @@ fn scan_results(s: &Step, args: &Json) -> anyhow::Result<Json> {
     if s.is_snapshot() {
         return Ok(json!({"count": s.count()?, "snapshot": true, "candidates": []}));
     }
-    let rows = &s.cands[offset.min(s.cands.len())..(offset + limit).min(s.cands.len())];
+    let end = offset.saturating_add(limit).min(s.cands.len());
+    let rows = &s.cands[offset.min(end)..end];
     capped(rows.len() * s.ty.size() * 2)?;
     let addrs: Vec<usize> = rows.iter().map(|&(a, _)| a).collect();
     let now = Process::open(s.pid)?.read_values(&addrs, s.ty)?;
