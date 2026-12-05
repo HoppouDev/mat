@@ -548,7 +548,7 @@ fn scan_results(s: &Step, args: &Json) -> anyhow::Result<Json> {
     let rows = &s.cands[offset.min(end)..end];
     capped(rows.len() * s.ty.size() * 2)?;
     let addrs: Vec<usize> = rows.iter().map(|&(a, _)| a).collect();
-    let now = Process::open(s.pid)?.read_values(&addrs, s.ty)?;
+    let now = s.open()?.read_values(&addrs, s.ty)?;
     let rows: Vec<Json> = (rows.iter().zip(now))
         .map(|(&(a, saved), now)| {
             json!({"address": hex(a), "saved": value_json(&saved), "now": now.as_ref().map(value_json)})
