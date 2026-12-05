@@ -327,6 +327,8 @@ fn disassembles_and_signs_own_code() {
     assert_eq!(found["matches"][0]["target"], at);
 }
 
+static MANY: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
+
 #[test]
 fn huge_numbers_fail_the_call_not_the_server() {
     let at = format!("{:#x}", WORD.as_ptr() as usize);
@@ -341,4 +343,16 @@ fn huge_numbers_fail_the_call_not_the_server() {
     let (err, is_error) = output(&replies[0]);
     assert!(is_error && err.as_str().unwrap().contains("4096"), "{err}");
     assert!(!output(&replies[1]).1);
+
+    // a scan with more candidates than one page, then an offset at the very end of usize
+    MANY.iter()
+        .for_each(|a| a.store(0x6d61_6e79, Ordering::SeqCst));
+    let mut s = Live::start();
+    let many = s.ok(
+        "scan_start",
+        json!({"type": "u32", "condition": "eq", "value": 0x6d61_6e79}),
+    );
+    assert!(many["count"].as_u64().unwrap() > 49, "{many}");
+    let past = s.ok("scan_results", json!({"offset": u64::MAX}));
+    assert_eq!(past["candidates"], json!([]));
 }
