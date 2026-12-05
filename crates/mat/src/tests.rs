@@ -236,6 +236,12 @@ fn disassembly_names_the_static_a_function_reads() {
     assert!(insns.iter().any(|i| i.target == Some(stat)), "{insns:#?}");
 }
 
+/// The modules other than `md`.
+#[cfg(feature = "disasm")]
+fn all_but(mods: &[Module], md: &Module) -> Vec<Module> {
+    mods.iter().filter(|m| m.path != md.path).cloned().collect()
+}
+
 /// The pattern `mask` makes from the first instruction in `code`.
 #[cfg(feature = "disasm")]
 fn masked(bitness: u32, code: &[u8], mods: &[Module]) -> String {
@@ -300,6 +306,11 @@ fn signatures_find_a_static_again_through_its_code() {
         );
         assert_eq!(p.resolve_match(s.anchor, s.resolve).unwrap(), stat);
     }
+    let elsewhere = all_but(&mods, md);
+    let err = p
+        .make_signature(&elsewhere[0], func, CODE_SIG_LEN)
+        .unwrap_err();
+    assert!(err.to_string().contains("is not inside"), "{err}");
     // offsets from a caller can't overflow the match address
     let past = Resolve::Abs { field: 8 };
     assert!(matches!(

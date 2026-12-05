@@ -131,6 +131,12 @@ impl Process {
         max_len: usize,
     ) -> Result<Pattern> {
         let bitness = self.bitness()?;
+        if !(module.base..module.end).contains(&anchor) {
+            return Err(Error::Invalid(format!(
+                "{anchor:#x} is not inside {}",
+                module.name()
+            )));
+        }
         let mods = self.modules()?;
         let (mut bytes, runs) = self.read_runs(anchor, max_len + MAX_INSN)?;
         bytes.truncate(runs.first().filter(|r| r.0 == 0).map_or(0, |r| r.1));
