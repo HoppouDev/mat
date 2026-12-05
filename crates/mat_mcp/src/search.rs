@@ -36,6 +36,20 @@ impl Step {
         self.snapshot.is_some()
     }
 
+    /// The scanned process, refused when a new process has reused its pid.
+    pub fn open(&self) -> anyhow::Result<Process> {
+        let p = Process::open(self.pid)?;
+        if let (Some(then), Some(now)) = (self.start, p.start_time())
+            && then != now
+        {
+            bail!(
+                "process {} restarted since the scan (a new process reused its pid), so scan again",
+                self.pid
+            );
+        }
+        Ok(p)
+    }
+
     pub fn count(&self) -> anyhow::Result<u64> {
         Ok(match &self.snapshot {
             Some(s) => mat::snapshot_len(&mut File::open(&s.0)?, self.ty, self.align)?,
@@ -133,15 +147,7 @@ impl Search {
     pub fn filter(&mut self, cond: &Cond, progress: &Arc<Progress>) -> anyhow::Result<&Step> {
         let next = self.snapshot_path()?;
         let cur = self.current()?;
-        let p = Process::open(cur.pid)?;
-        if let (Some(then), Some(now)) = (cur.start, p.start_time())
-            && then != now
-        {
-            bail!(
-                "process {} restarted since the scan (a new process reused its pid), so scan again",
-                cur.pid
-            );
-        }
+        let p = cur.open()?;
         let mut step = Step {
             pid: cur.pid,
             start: cur.start,
