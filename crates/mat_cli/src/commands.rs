@@ -7,14 +7,13 @@ use anyhow::{Context, bail};
 use clap::CommandFactory;
 use mat::{
     Cond, Expr, Guess, Pattern, Process, PtrScanOptions, Resolve, ScanOptions, Scope, Value,
-    ValueType,
+    ValueType, module_label,
 };
 use serde_json::{Value as Json, json};
 
 use crate::args::{Cli, FilterCond, ScanArgs, ScanCond, Target, eq_cond, shell_word};
 use crate::output::{
-    SHOW, describe, hex, hexdump, joined, module_label, perms, print_json, readable, report,
-    value_json, with_progress,
+    SHOW, hex, hexdump, joined, perms, print_json, readable, report, value_json, with_progress,
 };
 use crate::session::{self, Session, new_snapshot_path, push_history, with_suffix};
 
@@ -171,7 +170,7 @@ pub fn inspect(ctx: &Ctx, target: &Target, addr: &Expr, len: usize) -> anyhow::R
             Guess::Unreadable => vec!["??".into(); size],
             _ => slot.iter().map(|b| format!("{b:02x}")).collect(),
         };
-        (i * size, hex.join(" "), describe(g, slot, &mods))
+        (i * size, hex.join(" "), g.describe(slot, &mods))
     });
     if ctx.json {
         let rows: Vec<Json> = rows

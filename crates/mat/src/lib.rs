@@ -84,6 +84,12 @@ pub fn module_offset(mods: &[Module], addr: usize) -> Option<(&Module, usize)> {
     Some((md, addr - md.base))
 }
 
+/// `addr` as `module+0x10` when it lies in a module.
+pub fn module_label(mods: &[Module], addr: usize) -> Option<String> {
+    let (md, off) = module_offset(mods, addr)?;
+    Some(format!("{}+{off:#x}", md.name()))
+}
+
 /// The one module named `name`, ignoring case.
 pub fn find_module<'a>(mods: &'a [Module], name: &str) -> Result<&'a Module> {
     let matching: Vec<&Module> = mods
