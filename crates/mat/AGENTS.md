@@ -7,7 +7,7 @@ The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../
 All memory reading, writing, scanning, filtering, module and pointer-chain logic lives here, as plain functions on plain values.
 No clap, no file formats other than the dump, no printing; log with `tracing`.
 Everything goes through a `Process` value (`Process::open(pid)` or `Process::find(name)`), which holds only plain values (pid, pointer width, start time) and no OS handle between calls.
-The platform calls live in `src/linux.rs` and `src/windows.rs`, which provide the same few functions (`regions`, `regions_in`, `read`, `read_batch`, `write`, `fatal`, `start_time`, `exe_name`, `processes`); everything else is shared: `lib.rs` (`Process`, regions, modules), `expr.rs` (address expressions), `value.rs` (value types and conditions), `scan.rs`, `pattern.rs`, `snapshot.rs` (unknown-value scans), `ptrscan.rs`, `dump.rs`, `progress.rs`, `procs.rs` (process list and `find`), `inspect.rs` (slot guesses), `image.rs` (ELF/PE headers) and `error.rs`.
+The platform calls live in `src/linux.rs` and `src/windows.rs`, which provide the same few functions (`regions`, `regions_in`, `read`, `read_batch`, `write`, `fatal`, `start_time`, `exe_name`, `processes`); everything else is shared: `lib.rs` (`Process`, regions, modules), `expr.rs` (address expressions), `value.rs` (value types and conditions), `scan.rs`, `pattern.rs`, `snapshot.rs` (unknown-value scans), `ptrscan.rs`, `dump.rs`, `progress.rs`, `procs.rs` (process list and `find`), `inspect.rs` (slot guesses), `disasm.rs` (x86 decoding), `image.rs` (ELF/PE headers) and `error.rs`.
 Writing happens only in `Process::write_bytes` and `Process::write`, which goes through `write_bytes`; it checks `/proc/<pid>/maps` (or `VirtualQueryEx` on Windows) so that the whole range is already mapped writable before calling `process_vm_writev` (or `WriteProcessMemory`).
 On Windows that check is what keeps `WriteProcessMemory` from changing page protections itself.
 
@@ -42,6 +42,12 @@ An unknown-value scan starts with `Process::dump` over the scan's scope and narr
 `ScanOptions::progress` and `PtrScanOptions::progress` take an `Arc<Progress>`: long operations count the bytes they read per 1 MiB chunk and stop with `Error::Cancelled` at the next chunk once `Progress::cancel` is called, from any thread.
 A cancelled `pointer_scan` returns the chains found so far instead.
 `ScanOptions::limit` (10 000 000 by default) caps the hits of `scan`, `find_pattern` and `refs`, so a broad first scan fails instead of running out of memory.
+
+## Disassembly
+
+`disasm.rs` decodes x86 and x86-64 with `iced-x86`, behind the default-on `disasm` cargo feature; other host architectures get `Error::Unsupported`.
+Only its `decoder` and `intel` features are enabled: never enable its encoder, block encoder or `code_asm` features, because mat never assembles code (hard rule 1 forbids injecting it).
+`Process::disassemble` returns the bytes and one `Insn` per instruction, whose `target` is the branch target or the memory address it names, for callers to label with `module_offset`.
 
 ## Pointer scanning
 

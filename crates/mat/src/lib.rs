@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+#[cfg(feature = "disasm")]
+mod disasm;
 mod dump;
 mod error;
 mod expr;
@@ -25,6 +27,8 @@ mod value;
 
 /// Re-exported for deriving `Pod` with `#[bytemuck(crate = "mat::bytemuck")]`.
 pub use bytemuck;
+#[cfg(feature = "disasm")]
+pub use disasm::Insn;
 pub use dump::offset_to_addr;
 pub use error::{Error, Result};
 pub use expr::Expr;

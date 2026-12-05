@@ -5,8 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
 
+[features]
+default = ["disasm"]
+# x86 and x86-64 disassembly and signature generation
+disasm = ["dep:iced-x86"]
+
 [dependencies]
 bytemuck.workspace = true
+iced-x86 = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing.workspace = true
 

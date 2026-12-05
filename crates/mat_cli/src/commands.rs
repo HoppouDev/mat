@@ -185,6 +185,41 @@ pub fn inspect(ctx: &Ctx, target: &Target, addr: &Expr, len: usize) -> anyhow::R
     Ok(())
 }
 
+pub fn disasm(ctx: &Ctx, target: &Target, addr: &Expr, count: usize) -> anyhow::Result<()> {
+    let p = ctx.open(target)?;
+    let at = *p.resolve(addr)?.last().unwrap();
+    let mods = p.modules()?;
+    let (bytes, insns) = p.disassemble(at, count)?;
+    if insns.is_empty() {
+        bail!("{at:#x}: no instruction decodes here");
+    }
+    let rows = insns.iter().map(|i| {
+        let off = i.addr - at;
+        let code: Vec<String> = (bytes[off..off + i.len].iter())
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let label = i
+            .target
+            .map(|t| module_label(&mods, t).unwrap_or_else(|| hex(t)));
+        (i, code.join(" "), label)
+    });
+    if ctx.json {
+        let rows: Vec<Json> = rows
+            .map(|(i, bytes, label)| {
+                json!({"address": hex(i.addr), "bytes": bytes, "text": i.text,
+                       "target": i.target.map(hex), "target_label": label})
+            })
+            .collect();
+        print_json(&json!(rows));
+        return Ok(());
+    }
+    for (i, bytes, label) in rows {
+        let label = label.map(|l| format!("  ; {l}")).unwrap_or_default();
+        println!("{:#014x}  {bytes:<29} {}{label}", i.addr, i.text);
+    }
+    Ok(())
+}
+
 pub fn write(
     ctx: &Ctx,
     target: &Target,
