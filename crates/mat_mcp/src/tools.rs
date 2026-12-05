@@ -671,7 +671,7 @@ fn resolve_args(how: Resolve) -> Json {
 
 fn disassemble(args: &Json) -> anyhow::Result<Json> {
     let count = number(args, "count", 20)?;
-    capped(count * MAX_INSN)?;
+    capped(count.saturating_mul(MAX_INSN))?;
     let p = open(args)?;
     let at = address(&p, args, "address")?;
     let mods = p.modules()?;
