@@ -39,12 +39,8 @@ impl Ctx {
     }
 }
 
-fn read_values(
-    p: &Process,
-    addr: usize,
-    ty: ValueType,
-    count: usize,
-) -> anyhow::Result<Vec<Value>> {
+/// `count` consecutive values of `ty` at `addr`.
+fn read_array(p: &Process, addr: usize, ty: ValueType, count: usize) -> anyhow::Result<Vec<Value>> {
     let want = ty.size() * count;
     let buf = p.read_bytes(addr, want)?;
     if buf.len() < want {
@@ -110,7 +106,7 @@ pub fn read(
     let at = *p.resolve(addr)?.last().unwrap();
     match ty {
         Some(ty) => {
-            let vals = read_values(&p, at, ty, count.unwrap_or(1))?;
+            let vals = read_array(&p, at, ty, count.unwrap_or(1))?;
             if ctx.json {
                 let vals: Vec<Json> = vals.iter().map(value_json).collect();
                 print_json(&json!({"address": hex(at), "type": ty.name(), "values": vals}));
@@ -140,7 +136,7 @@ pub fn write(
     let p = ctx.open(target)?;
     let at = *p.resolve(addr)?.last().unwrap();
     let new = ty.parse(value)?;
-    let old = read_values(&p, at, ty, 1)?[0];
+    let old = read_array(&p, at, ty, 1)?[0];
     p.write_bytes(at, &new.to_bytes())?;
     if ctx.json {
         print_json(&json!({"address": hex(at), "old": value_json(&old), "new": value_json(&new)}));
@@ -227,7 +223,7 @@ pub fn filter(
     s.check_same_run(p.start_time())?;
     let cond = cond.to_cond(s.ty, tolerance)?;
     match s.snapshot.clone() {
-        None => s.cands = p.filter(s.ty, std::mem::take(&mut s.cands), &cond)?,
+        None => s.cands = p.filter(s.ty, &s.cands, &cond)?,
         Some(snap) => {
             let next = with_suffix(&snap, ".tmp");
             let mut input =
@@ -369,7 +365,7 @@ pub fn watch(
         let line = match p
             .resolve_with(&mods, expr)
             .map_err(anyhow::Error::from)
-            .and_then(|path| read_values(&p, *path.last().unwrap(), ty, count))
+            .and_then(|path| read_array(&p, *path.last().unwrap(), ty, count))
         {
             Ok(vals) => joined(&vals),
             Err(e) => match e.downcast_ref::<mat::Error>() {
@@ -519,7 +515,7 @@ pub fn resolve(
     let p = ctx.open(target)?;
     let path = p.resolve(addr)?;
     let at = *path.last().unwrap();
-    let vals = read_values(&p, at, ty, count)?;
+    let vals = read_array(&p, at, ty, count)?;
     if ctx.json {
         let vals: Vec<Json> = vals.iter().map(value_json).collect();
         let path: Vec<String> = path.iter().map(|&a| hex(a)).collect();

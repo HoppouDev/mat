@@ -5,7 +5,7 @@ use crate::error::{Error, Result};
 use crate::pattern::Pattern;
 use crate::progress::{self, Progress, tick};
 use crate::value::{Cand, Cond, ValueType};
-use crate::{Process, Region, find_module, sys};
+use crate::{Process, Region, find_module};
 
 /// Bytes per read, so huge regions don't need huge buffers.
 pub(crate) const CHUNK: usize = 1 << 20;
@@ -336,7 +336,7 @@ impl Process {
     }
 
     /// Candidates still readable and matching `cond`, with their current values.
-    pub fn filter(&self, ty: ValueType, cands: Vec<Cand>, cond: &Cond) -> Result<Vec<Cand>> {
+    pub fn filter(&self, ty: ValueType, cands: &[Cand], cond: &Cond) -> Result<Vec<Cand>> {
         cond.validate(ty)?;
         if let Some((addr, v)) = cands.iter().find(|(_, v)| v.ty() != ty) {
             return Err(Error::Invalid(format!(
@@ -344,31 +344,15 @@ impl Process {
                 v.ty()
             )));
         }
-        let size = ty.size();
-        let mut kept = Vec::new();
-        let mut rest = &cands[..];
-        while !rest.is_empty() {
-            // one syscall per batch on Linux, stopping at the first unreadable candidate
-            let batch = &rest[..rest.len().min(1024)];
-            let addrs: Vec<usize> = batch.iter().map(|&(a, _)| a).collect();
-            let mut buf = vec![0u8; batch.len() * size];
-            let n = match sys::read_batch(self.pid, &addrs, size, &mut buf) {
-                Ok(n) => n,
-                Err(e) => match Error::from_os(self.pid, addrs[0], e) {
-                    // abort before the caller overwrites its candidates
-                    e if e.is_fatal() => return Err(e),
-                    _ => 0, // the first candidate is unreadable
-                },
-            };
-            let ok = n / size;
-            for (&(addr, old), b) in batch[..ok].iter().zip(buf.chunks_exact(size)) {
-                let new = ty.decode(b);
-                if cond.matches(Some(old), new) {
-                    kept.push((addr, new));
-                }
-            }
-            rest = &rest[(ok + 1).min(batch.len())..]; // skip the unreadable one
-        }
-        Ok(kept)
+        let addrs: Vec<usize> = cands.iter().map(|&(a, _)| a).collect();
+        let now = self.read_values(&addrs, ty)?;
+        Ok(cands
+            .iter()
+            .zip(now)
+            .filter_map(|(&(addr, old), new)| {
+                let new = new?;
+                cond.matches(Some(old), new).then_some((addr, new))
+            })
+            .collect())
     }
 }

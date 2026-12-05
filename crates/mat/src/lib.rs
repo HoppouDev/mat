@@ -199,6 +199,38 @@ impl Process {
         })
     }
 
+    /// The value of `ty` at each of `addrs`, `None` where unreadable. One syscall per 1024 addresses on Linux. Only fatal errors fail.
+    pub fn read_values(&self, addrs: &[usize], ty: ValueType) -> Result<Vec<Option<Value>>> {
+        const BATCH: usize = 1024;
+        let size = ty.size();
+        let mut out = Vec::with_capacity(addrs.len());
+        let mut buf = vec![0u8; addrs.len().min(BATCH) * size];
+        let mut rest = addrs;
+        while !rest.is_empty() {
+            let batch = &rest[..rest.len().min(BATCH)];
+            let bytes = &mut buf[..batch.len() * size];
+            let n = match sys::read_batch(self.pid, batch, size, bytes) {
+                Ok(n) => n,
+                Err(e) => match Error::from_os(self.pid, batch[0], e) {
+                    e if e.is_fatal() => return Err(e),
+                    _ => 0, // the first address is unreadable
+                },
+            };
+            // a partial read can split one element at a page boundary, so a partly read one counts as unreadable
+            let ok = n / size;
+            out.extend(
+                bytes[..ok * size]
+                    .chunks_exact(size)
+                    .map(|b| Some(ty.decode(b))),
+            );
+            if ok < batch.len() {
+                out.push(None);
+            }
+            rest = &rest[(ok + 1).min(batch.len())..];
+        }
+        Ok(out)
+    }
+
     /// Writes `data` at `addr` only if the whole range is already mapped writable, so nothing is half-written and no page protection changes.
     pub fn write_bytes(&self, addr: usize, data: &[u8]) -> Result<()> {
         let end = addr

@@ -17,6 +17,8 @@ On Windows that check is what keeps `WriteProcessMemory` from changing page prot
 The derive rejects padding and fields that are not valid for every byte pattern, which is what makes reading arbitrary target bytes into `T` sound; do not bypass it with `unsafe impl Pod`.
 `mat` re-exports `bytemuck`, so users can derive with `#[bytemuck(crate = "mat::bytemuck")]` instead of adding their own dependency.
 Reads need not be aligned and fail unless all `size_of::<T>()` bytes are readable.
+`Process::read_values` reads one value at each of many addresses (one syscall per 1024 on Linux) and gives `None` where an address is unreadable, so a table of addresses refreshes cheaply.
+`filter` is built on it and borrows its candidates.
 
 ## Errors
 
