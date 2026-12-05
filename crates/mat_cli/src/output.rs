@@ -1,0 +1,118 @@
+//! Printing results as text or as JSON.
+
+use std::path::Path;
+
+use mat::{Module, Region, Value};
+use serde_json::{Value as Json, json};
+
+use crate::session::Session;
+
+/// Candidates or chains printed after a command.
+pub const SHOW: usize = 20;
+
+pub fn module_label(mods: &[Module], addr: usize) -> Option<String> {
+    let (md, off) = mat::module_offset(mods, addr)?;
+    Some(format!("{}+{off:#x}", md.name()))
+}
+
+pub fn hex(addr: usize) -> String {
+    format!("{addr:#x}")
+}
+
+pub fn perms(r: &Region) -> String {
+    let flag = |on, c| if on { c } else { '-' };
+    [
+        flag(r.readable, 'r'),
+        flag(r.writable, 'w'),
+        flag(r.executable, 'x'),
+    ]
+    .into_iter()
+    .collect()
+}
+
+pub fn hexdump(base: usize, data: &[u8]) {
+    for (i, chunk) in data.chunks(16).enumerate() {
+        let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
+        let ascii: String = chunk
+            .iter()
+            .map(|&b| {
+                if b.is_ascii_graphic() || b == b' ' {
+                    b as char
+                } else {
+                    '.'
+                }
+            })
+            .collect();
+        println!("{:#014x}  {:<47}  {ascii}", base + i * 16, hex.join(" "));
+    }
+}
+
+pub fn joined(vals: &[Value]) -> String {
+    let vals: Vec<String> = vals.iter().map(Value::to_string).collect();
+    vals.join("  ")
+}
+
+/// A JSON number where it fits, else a string (NaN, inf).
+pub fn value_json(v: &Value) -> Json {
+    serde_json::from_str(&v.to_string()).unwrap_or_else(|_| json!(v.to_string()))
+}
+
+pub fn print_json(v: &Json) {
+    println!("{}", serde_json::to_string_pretty(v).unwrap());
+}
+
+/// Prints the session's count and first candidates.
+pub fn report(s: &Session, path: &Path, json: bool) -> anyhow::Result<()> {
+    let count = s.len()?;
+    let shown = &s.cands[..s.cands.len().min(SHOW)];
+    if json {
+        let cands: Vec<Json> = shown
+            .iter()
+            .map(|(a, v)| json!({"address": hex(*a), "value": value_json(v)}))
+            .collect();
+        print_json(&json!({
+            "pid": s.pid, "type": s.ty.name(), "count": count,
+            "snapshot": s.snapshot.is_some(), "candidates": cands,
+        }));
+    } else {
+        if s.cands.len() <= SHOW {
+            for (addr, v) in shown {
+                println!("{addr:#014x} {v}");
+            }
+        }
+        let kind = if s.snapshot.is_some() {
+            "snapshot slots"
+        } else {
+            "candidates"
+        };
+        tracing::info!("{count} {} {kind} in {}", s.ty, path.display());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_module_addresses() {
+        let mods = [Module {
+            path: "/x/module.dll".into(),
+            base: 0x1000,
+            end: 0x9000,
+        }];
+        assert_eq!(
+            module_label(&mods, 0x1040).as_deref(),
+            Some("module.dll+0x40")
+        );
+        assert_eq!(module_label(&mods, 0x9000), None);
+    }
+
+    #[test]
+    fn values_become_json_numbers_where_they_can() {
+        assert_eq!(value_json(&Value::I64(-5)), json!(-5));
+        assert_eq!(value_json(&Value::U64(u64::MAX)), json!(u64::MAX));
+        assert_eq!(value_json(&Value::F32(1.5)), json!(1.5));
+        assert_eq!(value_json(&Value::F32(f32::NAN)), json!("NaN"));
+    }
+}
