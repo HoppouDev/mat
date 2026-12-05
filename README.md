@@ -43,6 +43,7 @@ Start a session with the value you can see, then narrow it as the value changes:
 mat scan app eq 100            # f32 by default; -t i32, u8, f64, ...
 mat filter eq 95               # after the value changed in the program
 mat filter decreased
+mat filter gt 0                # also ne, lt, range, changed, delta …
 mat status                     # how many candidates are left
 mat undo                       # step back if a filter went wrong
 ```
