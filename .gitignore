@@ -1,4 +1,5 @@
 /target/
 
-# memory dumps: may contain tokens/credentials
+# memory dumps and session snapshots: may contain tokens/credentials
 *.bin
+*.snap-*
