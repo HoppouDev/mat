@@ -1,5 +1,6 @@
 //! The MCP tools: one schema and one handler per tool. None of them writes to a target.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
@@ -496,10 +497,10 @@ fn inspect(args: &Json) -> anyhow::Result<Json> {
 }
 
 /// A value argument as text for [`ValueType::parse`].
-fn value_text(args: &Json, key: &str) -> anyhow::Result<String> {
+fn value_text<'a>(args: &'a Json, key: &str) -> anyhow::Result<Cow<'a, str>> {
     match &args[key] {
-        Json::Number(n) => Ok(n.to_string()),
-        Json::String(s) => Ok(s.clone()),
+        Json::Number(n) => Ok(Cow::Owned(n.to_string())),
+        Json::String(s) => Ok(Cow::Borrowed(s)),
         _ => bail!("`{key}` must be a number or a string"),
     }
 }
