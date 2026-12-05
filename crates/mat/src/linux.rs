@@ -7,8 +7,8 @@ use nix::unistd::Pid;
 use procfs::ProcError;
 use procfs::process::{MMPermissions, MMapPath, Process};
 
-use crate::Region;
 use crate::error::{Error, Fatal, Result};
+use crate::{ProcessInfo, Region};
 
 fn proc_error(pid: i32, e: ProcError) -> Error {
     match e {
@@ -107,27 +107,21 @@ pub fn exe_name(pid: i32) -> Option<String> {
     Some(exe.file_name()?.to_string_lossy().into_owned())
 }
 
-/// Pids whose comm, exe or `argv[0]` file name is `name`. `argv[0]` catches Wine programs.
-pub fn find_pids(name: &str) -> Result<Vec<i32>> {
-    let base = |s: &str| s.rsplit(['/', '\\']).next().unwrap_or(s).to_owned();
+/// Every process in /proc with its comm, exe file name and arguments.
+pub fn processes() -> Result<Vec<ProcessInfo>> {
     let all = procfs::process::all_processes().map_err(|e| Error::Io(io::Error::other(e)))?;
-    let mut pids = Vec::new();
-    for p in all.flatten() {
-        let comm = std::fs::read_to_string(Path::new("/proc").join(p.pid.to_string()).join("comm"))
-            .map(|c| c.trim_end().to_owned())
-            .ok();
-        let argv0 = p
-            .cmdline()
-            .ok()
-            .and_then(|a| a.into_iter().next())
-            .map(|a| base(&a));
-        let found = [comm, exe_name(p.pid), argv0]
-            .into_iter()
-            .flatten()
-            .any(|n| n.eq_ignore_ascii_case(name));
-        if found && p.pid != std::process::id() as i32 {
-            pids.push(p.pid);
-        }
-    }
-    Ok(pids)
+    Ok(all
+        .flatten()
+        .filter_map(|p| {
+            // a process that exited meanwhile has no comm left
+            let comm = Path::new("/proc").join(p.pid.to_string()).join("comm");
+            let name = std::fs::read_to_string(comm).ok()?.trim_end().to_owned();
+            Some(ProcessInfo {
+                pid: p.pid,
+                name,
+                exe: exe_name(p.pid),
+                cmdline: p.cmdline().unwrap_or_default(),
+            })
+        })
+        .collect())
 }

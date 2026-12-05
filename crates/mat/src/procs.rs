@@ -1,0 +1,45 @@
+//! Listing processes and finding one by name.
+
+use crate::error::Result;
+use crate::sys;
+
+/// A running process. Fields the platform can't tell are empty.
+#[derive(Clone, Debug)]
+pub struct ProcessInfo {
+    pub pid: i32,
+    /// The kernel's short name (comm on Linux).
+    pub name: String,
+    /// The executable's file name.
+    pub exe: Option<String>,
+    /// The arguments, `argv[0]` first.
+    pub cmdline: Vec<String>,
+}
+
+impl ProcessInfo {
+    /// Whether `name` is its short name, exe file name or `argv[0]` file name, ignoring case. `argv[0]` catches Wine programs.
+    pub fn is_named(&self, name: &str) -> bool {
+        let argv0 = self
+            .cmdline
+            .first()
+            .map(|a| a.rsplit(['/', '\\']).next().unwrap_or(a));
+        [Some(self.name.as_str()), self.exe.as_deref(), argv0]
+            .into_iter()
+            .flatten()
+            .any(|n| n.eq_ignore_ascii_case(name))
+    }
+}
+
+/// Every process this platform lists. Processes that exit while listing are left out.
+pub fn processes() -> Result<Vec<ProcessInfo>> {
+    sys::processes()
+}
+
+/// Pids of the processes named `name`, except this one.
+pub(crate) fn find_pids(name: &str) -> Result<Vec<i32>> {
+    let me = std::process::id() as i32;
+    Ok(processes()?
+        .iter()
+        .filter(|p| p.pid != me && p.is_named(name))
+        .map(|p| p.pid)
+        .collect())
+}

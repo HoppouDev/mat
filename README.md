@@ -87,6 +87,7 @@ mat sig app module.dll "48 8B 05 ?? ?? ?? ??" --rip 3,7
 | --- | --- |
 | `mat maps <target>` | Readable regions with permissions |
 | `mat modules <target>` | Loaded modules with base and size |
+| `mat ps [name]` | Processes with their command lines, or only those `name` matches |
 | `mat read <target> <addr>` | Hex dump (`??` where unreadable), or values with `-t` |
 | `mat write <target> <addr> <value>` | Write one value of `-t` type (default `f32`) |
 | `mat find <target> <pattern>` | Byte patterns with `??` wildcards, or `--text`/`--utf16` |
@@ -133,6 +134,25 @@ let e: Entity = p.read(addr)?;
 ```
 
 Use integers for `bool`, enums and pointers, since they aren't valid for every byte pattern, such as in the example `crates/mat/examples/read_struct.rs`.
+
+### From a GUI
+
+`Process` is a cheap `Clone + Send + Sync` value, so run long operations on a worker thread and share an `Arc<Progress>` that the UI polls and cancels:
+
+```rust
+use std::sync::Arc;
+use mat::{Cond, Progress, ScanOptions, Value, ValueType};
+
+let progress = Arc::new(Progress::default());
+let opts = ScanOptions { progress: Some(Arc::clone(&progress)), ..Default::default() };
+let worker = std::thread::spawn(move || p.scan(ValueType::I32, &Cond::Eq(Value::I32(100)), &opts));
+// each frame: show progress.done() of progress.total(), and call progress.cancel() to stop
+```
+
+- Refresh a table of addresses with `p.read_values(&addrs, ty)`, which gives `None` where an address is unreadable.
+- Draw hex views from `p.read_runs(addr, len)`, which also returns the readable runs.
+- `mat::processes()` lists processes for a picker.
+- A GUI binary needs the same `setcap` as `mat` (see [Permissions](#permissions)).
 
 ## Development
 

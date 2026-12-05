@@ -96,6 +96,22 @@ pub fn modules(ctx: &Ctx, target: &Target) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn ps(ctx: &Ctx, name: Option<&str>) -> anyhow::Result<()> {
+    let all = mat::processes()?;
+    let shown = all.iter().filter(|p| name.is_none_or(|n| p.is_named(n)));
+    if ctx.json {
+        let rows: Vec<Json> = shown
+            .map(|p| json!({"pid": p.pid, "name": p.name, "exe": p.exe, "cmdline": p.cmdline}))
+            .collect();
+        print_json(&json!(rows));
+        return Ok(());
+    }
+    for p in shown {
+        println!("{:>7}  {:<16} {}", p.pid, p.name, p.cmdline.join(" "));
+    }
+    Ok(())
+}
+
 pub fn read(
     ctx: &Ctx,
     target: &Target,

@@ -16,6 +16,7 @@ Wherever an address is taken, it is an address expression such as `0x7f00`, `mod
 | --- | --- |
 | `mat maps <target>` | List the readable regions with `rwx` permissions |
 | `mat modules <target>` | List loaded modules with base address and size |
+| `mat ps [name]` | List processes (pid, name, command line), or only those `name` matches as a `<target>` would (Linux only for now) |
 | `mat read <target> <addr>` | Hex-dump `-n` bytes (default 64) with `??` for unreadable ones, or print `-n` values of `--type` |
 | `mat write <target> <addr> <value>` | Write one value of `--type` (default `f32`) and print the old and new value; refused unless the whole value is already mapped writable |
 | `mat dump <target> [-o file]` | Write every readable region to one file (default `dump.bin`) |

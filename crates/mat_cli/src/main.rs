@@ -25,6 +25,7 @@ fn main() -> anyhow::Result<()> {
     match &cli.cmd {
         Cmd::Maps { target } => commands::maps(&ctx, target),
         Cmd::Modules { target } => commands::modules(&ctx, target),
+        Cmd::Ps { name } => commands::ps(&ctx, name.as_deref()),
         Cmd::Read {
             target,
             addr,

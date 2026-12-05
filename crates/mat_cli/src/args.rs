@@ -41,6 +41,8 @@ pub enum Cmd {
     Maps { target: Target },
     /// List loaded modules
     Modules { target: Target },
+    /// List processes, or only those a target name matches
+    Ps { name: Option<String> },
     /// Hex-dump bytes at an address, or print values with --type
     Read {
         target: Target,
