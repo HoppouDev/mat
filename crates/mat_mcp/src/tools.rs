@@ -436,7 +436,8 @@ fn read_values(args: &Json) -> anyhow::Result<Json> {
         .iter()
         .map(|a| a.as_str().context("each address must be a string"))
         .collect::<anyhow::Result<_>>()?;
-    capped(exprs.len() * count * ty.size())?;
+    let want = count.saturating_mul(ty.size());
+    capped(exprs.len().saturating_mul(want))?;
     let p = open(args)?;
     let mut mods = Vec::new();
     let mut rows = Vec::with_capacity(exprs.len());
@@ -444,7 +445,6 @@ fn read_values(args: &Json) -> anyhow::Result<Json> {
         let read = expr(e)
             .and_then(|x| Ok(*p.resolve_cached(&mut mods, &x)?.last().unwrap()))
             .and_then(|at| {
-                let want = count * ty.size();
                 let bytes = p.read_bytes(at, want)?;
                 if bytes.len() < want {
                     bail!("{at:#x}: only {} of {want} bytes readable", bytes.len());
