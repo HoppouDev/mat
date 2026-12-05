@@ -339,10 +339,16 @@ fn huge_numbers_fail_the_call_not_the_server() {
             json!({"address": at, "count": 1_229_782_938_247_303_442u64}),
         ),
         call(2, "list_modules", json!({})),
+        call(
+            3,
+            "read_values",
+            json!({"addresses": [at], "type": "u32", "count": 1u64 << 62}),
+        ),
     ]);
     let (err, is_error) = output(&replies[0]);
     assert!(is_error && err.as_str().unwrap().contains("4096"), "{err}");
     assert!(!output(&replies[1]).1);
+    assert!(output(&replies[2]).1);
 
     // a scan with more candidates than one page, then an offset at the very end of usize
     MANY.iter()
