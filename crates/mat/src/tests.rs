@@ -512,13 +512,9 @@ fn three_pages() -> usize {
 
 #[cfg(windows)]
 fn hide_middle(base: usize) {
-    use windows_sys::Win32::System::Memory::*;
-    let mut old = 0;
-    let middle = (base + 4096) as *const std::ffi::c_void;
-    assert_ne!(
-        unsafe { VirtualProtect(middle, 4096, PAGE_NOACCESS, &mut old) },
-        0
-    );
+    use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
+    let middle = (base + 4096) as *mut std::ffi::c_void;
+    assert_ne!(unsafe { VirtualFree(middle, 4096, MEM_DECOMMIT) }, 0);
 }
 
 #[cfg(windows)]
@@ -615,6 +611,13 @@ fn reads_continue_past_a_hole_in_a_region() {
     )
     .unwrap();
     hide_middle(base);
+    // older Wine reads its own freed pages, which leaves no hole to test
+    if p.read_bytes(base + 4096, 1).is_ok() {
+        eprintln!("middle page still readable here, skipping");
+        unmap_pages(base, 3 * 4096);
+        std::fs::remove_dir_all(&dir).unwrap();
+        return;
+    }
 
     let mut runs = Vec::new();
     let n = scan::read_region(&p, r.start, r.end, |a, b| {
