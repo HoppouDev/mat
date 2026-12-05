@@ -19,6 +19,7 @@ The derive rejects padding and fields that are not valid for every byte pattern,
 Reads need not be aligned and fail unless all `size_of::<T>()` bytes are readable.
 `Process::read_values` reads one value at each of many addresses (one syscall per 1024 on Linux) and gives `None` where an address is unreadable, so a table of addresses refreshes cheaply.
 `filter` is built on it and borrows its candidates.
+`Process::read_runs` reads a range around unreadable pages and returns the readable runs with it, for views that show holes.
 
 ## Errors
 

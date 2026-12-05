@@ -29,7 +29,7 @@ pub use expr::Expr;
 pub use pattern::Pattern;
 pub use progress::Progress;
 pub use ptrscan::PtrScanOptions;
-pub use scan::{ScanOptions, Scope};
+pub use scan::{Runs, ScanOptions, Scope};
 pub use snapshot::{snapshot_cands, snapshot_len};
 pub use value::{Cand, Cond, Value, ValueType};
 

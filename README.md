@@ -87,7 +87,7 @@ mat sig app module.dll "48 8B 05 ?? ?? ?? ??" --rip 3,7
 | --- | --- |
 | `mat maps <target>` | Readable regions with permissions |
 | `mat modules <target>` | Loaded modules with base and size |
-| `mat read <target> <addr>` | Hex dump, or values with `-t` |
+| `mat read <target> <addr>` | Hex dump (`??` where unreadable), or values with `-t` |
 | `mat write <target> <addr> <value>` | Write one value of `-t` type (default `f32`) |
 | `mat find <target> <pattern>` | Byte patterns with `??` wildcards, or `--text`/`--utf16` |
 | `mat refs <target> <addr>` | Pointers into the bytes before `addr` |

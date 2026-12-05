@@ -73,8 +73,8 @@ impl ScanOptions {
 
 const PAGE: usize = 0x1000;
 
-/// Bytes read, and the readable (from, to) offsets in them.
-pub(crate) type Runs = (Vec<u8>, Vec<(usize, usize)>);
+/// Bytes read, with zeros where unreadable, and the readable (from, to) offsets in them.
+pub type Runs = (Vec<u8>, Vec<(usize, usize)>);
 
 /// Reads `len` bytes at `addr` and returns them with the readable (from, to) offsets. A hole (memory freed or protected since the regions were listed) is read around page by page. With `first`, an unreadable first page fails the whole read, so a region like [vvar] is skipped after two syscalls.
 pub(crate) fn read_chunk(p: &Process, addr: usize, len: usize, first: bool) -> Result<Runs> {
@@ -153,6 +153,11 @@ fn read_windows(
 }
 
 impl Process {
+    /// Reads `len` bytes around unreadable pages, for views that show holes. Fails only if the process is out of reach.
+    pub fn read_runs(&self, addr: usize, len: usize) -> Result<Runs> {
+        read_chunk(self, addr, len, false)
+    }
+
     /// Readable regions in `scope`, clipped to the module for [`Scope::Module`].
     pub fn scope_regions(&self, scope: &Scope) -> Result<Vec<Region>> {
         let regions = self.readable_regions()?;
