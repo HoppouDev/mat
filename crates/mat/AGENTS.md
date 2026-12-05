@@ -7,7 +7,7 @@ The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../
 All memory reading, writing, scanning, filtering, module and pointer-chain logic lives here, as plain functions on plain values.
 No clap, no file formats other than the dump, no printing; log with `tracing`.
 Everything goes through a `Process` value (`Process::open(pid)` or `Process::find(name)`), which holds only plain values (pid, pointer width, start time) and no OS handle between calls.
-The platform calls live in `src/linux.rs` and `src/windows.rs`, which provide the same few functions (`regions`, `regions_in`, `read`, `read_batch`, `write`, `fatal`, `start_time`, `exe_name`, `processes`); everything else is shared: `lib.rs` (`Process`, regions, modules), `expr.rs` (address expressions), `value.rs` (value types and conditions), `scan.rs`, `pattern.rs`, `snapshot.rs` (unknown-value scans), `ptrscan.rs`, `dump.rs`, `progress.rs`, `procs.rs` (process list and `find`), `inspect.rs` (slot guesses), `disasm.rs` (x86 decoding), `image.rs` (ELF/PE headers) and `error.rs`.
+The platform calls live in `src/linux.rs` and `src/windows.rs`, which provide the same few functions (`regions`, `regions_in`, `read`, `read_batch`, `write`, `fatal`, `start_time`, `exe_name`, `processes`); everything else is shared: `lib.rs` (`Process`, regions, modules), `expr.rs` (address expressions), `value.rs` (value types and conditions), `scan.rs`, `pattern.rs`, `snapshot.rs` (unknown-value scans), `ptrscan.rs`, `dump.rs`, `progress.rs`, `procs.rs` (process list and `find`), `inspect.rs` (slot guesses), `disasm.rs` (x86 decoding), `signature.rs` (signature generation), `image.rs` (ELF/PE headers) and `error.rs`.
 Writing happens only in `Process::write_bytes` and `Process::write`, which goes through `write_bytes`; it checks `/proc/<pid>/maps` (or `VirtualQueryEx` on Windows) so that the whole range is already mapped writable before calling `process_vm_writev` (or `WriteProcessMemory`).
 On Windows that check is what keeps `WriteProcessMemory` from changing page protections itself.
 
@@ -48,6 +48,16 @@ A cancelled `pointer_scan` returns the chains found so far instead.
 `disasm.rs` decodes x86 and x86-64 with `iced-x86`, behind the default-on `disasm` cargo feature; other host architectures get `Error::Unsupported`.
 Only its `decoder` and `intel` features are enabled: never enable its encoder, block encoder or `code_asm` features, because mat never assembles code (hard rule 1 forbids injecting it).
 `Process::disassemble` returns the bytes and one `Insn` per instruction, whose `target` is the branch target or the memory address it names, for callers to label with `module_offset`.
+
+## Signatures
+
+`signature.rs` follows common signature-maker practice.
+`make_signature` decodes whole instructions from an anchor and appends each until the pattern matches only once in the module image (the scope `find_signature` scans), within 100 bytes for code and 250 at a reference.
+One pass over the module finds the matches of the first 5 bytes, then each longer pattern re-checks only those matches with batched reads.
+Displacements (RIP-relative, struct offsets, absolute addresses) and near-branch offsets become wildcards, from iced's `get_constant_offsets`, which must be called right after each decode.
+Immediates stay exact unless they point into a loaded module, since base relocation changes absolute addresses.
+Growth stops at `int3` padding, but without function bounds a signature can still run past a `ret` into the next function.
+`code_refs` finds references to a static by a linear sweep of the module's executable regions, which can misread data placed in code, so `signatures` checks every signature it returns with `find_signature` and `resolve_match`.
 
 ## Pointer scanning
 

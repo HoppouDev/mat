@@ -53,7 +53,7 @@ impl Pattern {
     }
 
     pub fn matches(&self, b: &[u8]) -> bool {
-        b.len() >= self.0.len() && self.0.iter().zip(b).all(|(p, b)| p.is_none_or(|p| p == *b))
+        fits(&self.0, b)
     }
 
     /// Match starts in `b` below `limit`.
@@ -75,6 +75,11 @@ impl Pattern {
         }
         hits
     }
+}
+
+/// Whether `b` starts with bytes that fit `mask`, where `None` fits any byte.
+pub(crate) fn fits(mask: &[Option<u8>], b: &[u8]) -> bool {
+    b.len() >= mask.len() && mask.iter().zip(b).all(|(m, b)| m.is_none_or(|m| m == *b))
 }
 
 impl FromStr for Pattern {

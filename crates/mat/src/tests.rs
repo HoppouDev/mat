@@ -236,6 +236,74 @@ fn disassembly_names_the_static_a_function_reads() {
     assert!(insns.iter().any(|i| i.target == Some(stat)), "{insns:#?}");
 }
 
+/// The pattern `mask` makes from the first instruction in `code`.
+#[cfg(feature = "disasm")]
+fn masked(bitness: u32, code: &[u8], mods: &[Module]) -> String {
+    use iced_x86::{Decoder, DecoderOptions};
+    let mut d = Decoder::with_ip(bitness, code, 0x1000, DecoderOptions::NONE);
+    let insn = d.decode();
+    let co = d.get_constant_offsets(&insn);
+    Pattern(signature::mask(&insn, &co, &code[..insn.len()], mods)).to_string()
+}
+
+#[test]
+#[cfg(feature = "disasm")]
+fn signatures_wildcard_displacements_branches_and_addresses() {
+    let none: &[Module] = &[];
+    // mov rax, [rip+0x12345678] / call rel32 / jmp rel8 / mov eax, [rcx+0x48] / cmp eax, 5
+    assert_eq!(
+        masked(64, b"\x48\x8b\x05\x78\x56\x34\x12", none),
+        "48 8B 05 ?? ?? ?? ??"
+    );
+    assert_eq!(masked(64, b"\xe8\x10\x00\x00\x00", none), "E8 ?? ?? ?? ??");
+    assert_eq!(masked(64, b"\xeb\x05", none), "EB ??");
+    assert_eq!(masked(64, b"\x8b\x41\x48", none), "8B 41 ??");
+    assert_eq!(masked(64, b"\x83\xf8\x05", none), "83 F8 05");
+    // 32-bit: mov eax, [0x401000], and push 0x401000 only wildcarded when it points into a module
+    assert_eq!(masked(32, b"\xa1\x00\x10\x40\x00", none), "A1 ?? ?? ?? ??");
+    assert_eq!(masked(32, b"\x68\x00\x10\x40\x00", none), "68 00 10 40 00");
+    let image = [Module {
+        path: "/x/app.exe".into(),
+        base: 0x40_0000,
+        end: 0x50_0000,
+    }];
+    assert_eq!(
+        masked(32, b"\x68\x00\x10\x40\x00", &image),
+        "68 ?? ?? ?? ??"
+    );
+}
+
+#[test]
+#[cfg(feature = "disasm")]
+fn signatures_find_a_static_again_through_its_code() {
+    let p = me();
+    assert_eq!(read_code_target(), 0);
+    let stat = CODE_TARGET.as_ptr() as usize;
+    let mods = p.modules().unwrap();
+    let md = module_offset(&mods, stat).unwrap().0;
+    let refs = p.code_refs(md, stat, None).unwrap();
+    let func = read_code_target as *const () as usize;
+    let inside = refs.iter().find(|r| (func..func + 0x100).contains(&r.insn));
+    let r = inside.unwrap_or_else(|| panic!("no reference in read_code_target: {refs:#x?}"));
+    assert!(r.rip);
+
+    let pattern = p.make_signature(md, r.insn, REF_SIG_LEN).unwrap();
+    assert_eq!(p.find_signature(&md.name(), &pattern).unwrap(), [r.insn]);
+    assert_eq!(p.resolve_match(r.insn, r.resolve()).unwrap(), stat);
+
+    let sigs = p.signatures(md, stat, None).unwrap();
+    assert!(!sigs.is_empty() && sigs.len() <= 3);
+    for s in &sigs {
+        assert_eq!(
+            p.find_signature(&md.name(), &s.pattern).unwrap(),
+            [s.anchor]
+        );
+        assert_eq!(p.resolve_match(s.anchor, s.resolve).unwrap(), stat);
+    }
+    let code = p.signatures(md, func, None).unwrap();
+    assert_eq!((code[0].anchor, code[0].resolve), (func, Resolve::Here));
+}
+
 static TWICE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
 #[test]

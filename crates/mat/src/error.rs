@@ -49,6 +49,9 @@ pub enum Error {
     BadDump(String),
     #[error("{0} is not supported on this platform")]
     Unsupported(&'static str),
+    /// No pattern from `addr` within `max_len` bytes matches only there.
+    #[error("no signature at {addr:#x} within {max_len} bytes matches only once")]
+    NotUnique { addr: usize, max_len: usize },
     #[error("cancelled")]
     Cancelled,
     /// More hits than `ScanOptions::limit`.
