@@ -1,4 +1,6 @@
-//! The scan between calls: the current step and five to undo, each a candidate list or a snapshot file.
+//! The scan between calls, with the current step and five to undo.
+//!
+//! Each step is a candidate list or a snapshot file.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -6,11 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, bail};
-use mat::{Cand, Cond, Process, Progress, ScanOptions, ValueType};
+use mat::{Cand, Cond, Process, Progress, SNAPSHOT_LIST_MAX, ScanOptions, ValueType};
 
-/// More candidates than this stay in a snapshot.
-const LIST_LIMIT: u64 = 100_000;
 /// Steps kept for undo besides the current one.
+// Five steps cover a typical scan, filter, filter, filter, filter run.
 const HISTORY: usize = 5;
 
 /// A snapshot file, deleted with its step.
@@ -18,39 +19,47 @@ struct Snapshot(PathBuf);
 
 impl Drop for Snapshot {
     fn drop(&mut self) {
+        // A file that is already gone needs no cleanup.
         let _ = std::fs::remove_file(&self.0);
     }
 }
 
-pub struct Step {
+/// One step of a scan.
+pub(crate) struct Step {
+    /// The scanned process.
     pub pid: i32,
+    /// Start time of the scanned run, to catch a reused pid.
     start: Option<u64>,
+    /// The scanned value type.
     pub ty: ValueType,
+    /// Bytes between candidates, or the value size when unset.
     align: Option<usize>,
+    /// Candidates kept as a snapshot instead of `cands`.
     snapshot: Option<Snapshot>,
+    /// The candidates and their values at this step.
     pub cands: Vec<Cand>,
 }
 
 impl Step {
-    pub fn is_snapshot(&self) -> bool {
+    /// Returns whether the candidates are still a snapshot.
+    pub(crate) fn is_snapshot(&self) -> bool {
         self.snapshot.is_some()
     }
 
-    /// The scanned process, refused when a new process has reused its pid.
-    pub fn open(&self) -> anyhow::Result<Process> {
+    /// Opens the scanned process, refused when a new process has reused its pid.
+    pub(crate) fn open(&self) -> anyhow::Result<Process> {
         let p = Process::open(self.pid)?;
-        if let (Some(then), Some(now)) = (self.start, p.start_time())
-            && then != now
-        {
+        if !p.is_run_started_at(self.start) {
             bail!(
-                "process {} restarted since the scan (a new process reused its pid), so scan again",
+                "process {} restarted since the scan because a new process reused its pid, so scan again",
                 self.pid
             );
         }
         Ok(p)
     }
 
-    pub fn count(&self) -> anyhow::Result<u64> {
+    /// Counts the candidates, reading the snapshot if there is one.
+    pub(crate) fn count(&self) -> anyhow::Result<u64> {
         Ok(match &self.snapshot {
             Some(s) => mat::snapshot_len(&mut File::open(&s.0)?, self.ty, self.align)?,
             None => self.cands.len() as u64,
@@ -58,10 +67,12 @@ impl Step {
     }
 }
 
+/// The scan's steps and the private dir their snapshots live in.
 #[derive(Default)]
-pub struct Search {
+pub(crate) struct Search {
     steps: Vec<Step>,
     dir: Option<PathBuf>,
+    /// Snapshot files made so far, for unique names.
     made: usize,
 }
 
@@ -69,18 +80,21 @@ impl Drop for Search {
     fn drop(&mut self) {
         self.steps.clear();
         if let Some(dir) = &self.dir {
+            // A dir that is already gone needs no cleanup.
             let _ = std::fs::remove_dir_all(dir);
         }
     }
 }
 
 impl Search {
-    pub fn current(&self) -> anyhow::Result<&Step> {
+    /// Returns the current step.
+    pub(crate) fn current(&self) -> anyhow::Result<&Step> {
         self.steps
             .last()
             .context("no scan yet, so start one with scan_start")
     }
 
+    /// Makes `step` current, dropping the oldest beyond the history.
     fn push(&mut self, step: Step) -> anyhow::Result<&Step> {
         self.steps.push(step);
         if self.steps.len() > HISTORY + 1 {
@@ -89,7 +103,8 @@ impl Search {
         self.current()
     }
 
-    pub fn undo(&mut self) -> anyhow::Result<&Step> {
+    /// Drops the current step.
+    pub(crate) fn undo(&mut self) -> anyhow::Result<&Step> {
         if self.steps.len() < 2 {
             bail!("nothing to undo");
         }
@@ -97,27 +112,26 @@ impl Search {
         self.current()
     }
 
-    /// A fresh path in this server's private temp dir, which only the user can read.
+    /// Returns a fresh path in this server's private temp dir, which only the user can read.
     fn snapshot_path(&mut self) -> anyhow::Result<PathBuf> {
-        if self.dir.is_none() {
-            // one dir per search, so two searches in one process never share files
-            static SEARCHES: AtomicUsize = AtomicUsize::new(0);
-            let n = SEARCHES.fetch_add(1, Ordering::Relaxed);
-            let name = format!("mat-mcp-{}-{n}", std::process::id());
-            let dir = std::env::temp_dir().join(name);
-            private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
-            self.dir = Some(dir);
-        }
+        let dir = match &self.dir {
+            Some(dir) => dir,
+            None => {
+                // One dir per search, so two searches in one process never share files.
+                static SEARCHES: AtomicUsize = AtomicUsize::new(0);
+                let n = SEARCHES.fetch_add(1, Ordering::Relaxed);
+                let name = format!("mat-mcp-{}-{n}", std::process::id());
+                let dir = std::env::temp_dir().join(name);
+                private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
+                self.dir.insert(dir)
+            }
+        };
         self.made += 1;
-        Ok(self
-            .dir
-            .as_ref()
-            .unwrap()
-            .join(format!("snap-{}", self.made)))
+        Ok(dir.join(format!("snap-{}", self.made)))
     }
 
     /// Starts a new scan: the values matching `cond`, or a snapshot when there is none.
-    pub fn start(
+    pub(crate) fn start(
         &mut self,
         p: &Process,
         ty: ValueType,
@@ -144,7 +158,11 @@ impl Search {
     }
 
     /// Narrows the current step into a new one.
-    pub fn filter(&mut self, cond: &Cond, progress: &Arc<Progress>) -> anyhow::Result<&Step> {
+    pub(crate) fn filter(
+        &mut self,
+        cond: &Cond,
+        progress: &Arc<Progress>,
+    ) -> anyhow::Result<&Step> {
         let next = self.snapshot_path()?;
         let cur = self.current()?;
         let p = cur.open()?;
@@ -172,7 +190,7 @@ impl Search {
                     &mut File::open(&snap.0)?,
                     &mut File::create(&next.0)?,
                 )?;
-                if kept <= LIST_LIMIT {
+                if kept <= SNAPSHOT_LIST_MAX {
                     step.cands = mat::snapshot_cands(&mut File::open(&next.0)?, cur.ty, cur.align)?;
                 } else {
                     step.snapshot = Some(next);
@@ -183,13 +201,14 @@ impl Search {
     }
 }
 
+/// Creates `dir` readable only by the user.
 #[cfg(unix)]
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().mode(0o700).create(dir)
 }
 
-/// The temp dir is already per user on Windows.
+/// Creates `dir`, since the temp dir is already per user on Windows.
 #[cfg(not(unix))]
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir(dir)

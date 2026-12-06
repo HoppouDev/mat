@@ -2,15 +2,15 @@
 
 Mat reads another process's memory without attaching to it.
 It finds values, follows pointer chains and turns them into module-relative addresses that survive a restart.
-Mat currently supports both Linux and Windows (including Windows programs under Wine).
+Mat supports Linux and Windows, including Windows programs under Wine.
 
 `mat write` changes one value at a time and nothing else in the command modifies the target.
 Writes only go to memory the target already has mapped writable, and the target is never stopped.
 
 > [!CAUTION]
 > Anti-cheat software may detect `mat` and programs built on its library.
-> Avoid using it on protected programs and even a fully sandboxed one still presents a risk of detection.
-> Use this program and library at your own descretion as I am not liable for anything that you choose to do with it and it has no warranty.
+> Avoid using it on protected programs, because even a fully sandboxed one can still be detected.
+> Use this program and library at your own discretion, because it comes with no warranty and its authors are not liable for what you do with it.
 
 ## Build
 
@@ -25,7 +25,7 @@ Shell completions: `mat completions bash` (or `zsh`, `fish`, `elvish`, `powershe
 
 ## Permissions
 
-On Linux the kernel checks a memory read like a ptrace attach, so with `kernel.yama.ptrace_scope=1` reading a process that is not your child needs root or `CAP_SYS_PTRACE`:
+On Linux the kernel checks a memory read like a ptrace attach, so with `kernel.yama.ptrace_scope=1` reading a process that is not your child needs root or `CAP_SYS_PTRACE`, as the [Yama documentation](https://www.kernel.org/doc/html/latest/admin-guide/LSM/Yama.html) and [process_vm_readv(2)](https://man7.org/linux/man-pages/man2/process_vm_readv.2.html) describe:
 
 ```bash
 sudo setcap cap_sys_ptrace=ep target/release/mat
@@ -109,7 +109,7 @@ Every printed signature was checked to match once and lead back to the address.
 `--json` prints results as JSON and logs go to stderr.
 
 > [!CAUTION]
-> Dump and snapshot files contain the target's memory, which can include credentials
+> Dump and snapshot files contain the target's memory, which can include credentials.
 
 ## Library
 
@@ -120,28 +120,46 @@ Add it to your `Cargo.toml` from this repository:
 mat = { git = "https://github.com/HoppouDev/mat" }
 ```
 
-```rust
+```rust,no_run
 use mat::{Expr, Process};
 
-let p = Process::open(pid)?;
-let addr = *p.resolve(&"[module.dll+0x1234]+0x10".parse::<Expr>()?)?.last().unwrap();
-let value: f32 = p.read(addr)?;
-p.write(addr, &100.0f32)?; // refused unless the target already has it mapped writable
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let p = Process::open(4242)?;
+    let expr: Expr = "[module.dll+0x1234]+0x10".parse()?;
+    let addr = p.resolve(&expr)?.addr;
+    let value: f32 = p.read(addr)?;
+    println!("{value}");
+    // Refused unless the target already has it mapped writable.
+    p.write(addr, &100.0f32)?;
+    Ok(())
+}
 ```
 
-To decode a C struct, mirror its layout and derive `Pod`:
+To decode a C struct, mirror its layout and derive `Pod` from `mat::bytemuck`:
 
-```rust
+```rust,no_run
+use mat::Process;
+use mat::bytemuck::{Pod, Zeroable};
+
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)] // from mat::bytemuck
+#[derive(Clone, Copy, Pod, Zeroable)]
 #[bytemuck(crate = "mat::bytemuck")]
 struct Entity {
     pos: [f32; 3],
-    alive: u8,      // C bool
-    _pad: [u8; 3],  // padding the C compiler adds must be spelled out
-    next: u64,      // a pointer: u32 on 32-bit targets (`p.ptr_size()`)
+    // A C bool.
+    alive: u8,
+    // Padding the C compiler adds must be spelled out.
+    _pad: [u8; 3],
+    // A pointer, which is u32 on 32-bit targets (`p.ptr_size()`).
+    next: u64,
 }
-let e: Entity = p.read(addr)?;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let p = Process::open(4242)?;
+    let e: Entity = p.read(0x7f00_0000_1000)?;
+    println!("{:?} {}", e.pos, e.alive);
+    Ok(())
+}
 ```
 
 Use integers for `bool`, enums and pointers, since they aren't valid for every byte pattern, such as in the example `crates/mat/examples/read_struct.rs`.
@@ -150,14 +168,25 @@ Use integers for `bool`, enums and pointers, since they aren't valid for every b
 
 `Process` is a cheap `Clone + Send + Sync` value, so run long operations on a worker thread and share an `Arc<Progress>` that the UI polls and cancels:
 
-```rust
+```rust,no_run
 use std::sync::Arc;
-use mat::{Cond, Progress, ScanOptions, Value, ValueType};
 
-let progress = Arc::new(Progress::default());
-let opts = ScanOptions { progress: Some(Arc::clone(&progress)), ..Default::default() };
-let worker = std::thread::spawn(move || p.scan(ValueType::I32, &Cond::Eq(Value::I32(100)), &opts));
-// each frame: show progress.done() of progress.total(), and call progress.cancel() to stop
+use mat::{Cond, Process, Progress, ScanOptions, Value, ValueType};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let p = Process::open(4242)?;
+    let progress = Arc::new(Progress::default());
+    let opts = ScanOptions {
+        progress: Some(Arc::clone(&progress)),
+        ..Default::default()
+    };
+    let worker = std::thread::spawn(move || p.scan(ValueType::I32, &Cond::Eq(Value::I32(100)), &opts));
+    // Each frame shows progress.done() of progress.total(), and progress.cancel() stops the scan.
+    println!("{} of {} bytes", progress.done(), progress.total());
+    let hits = worker.join().expect("the scan thread does not panic")?;
+    println!("{} hits", hits.len());
+    Ok(())
+}
 ```
 
 - Refresh a table of addresses with `p.read_values(&addrs, ty)`, which gives `None` where an address is unreadable.
@@ -176,7 +205,7 @@ sudo setcap cap_sys_ptrace=ep target/release/mat-mcp
 ```
 
 Add it to your client as a stdio server, for example `{"command": "/path/to/mat/target/release/mat-mcp"}`.
-It speaks MCP 2026-07-28 and also serves 2025-11-25 clients.
+It speaks [MCP](https://modelcontextprotocol.io/specification) 2026-07-28 and also serves 2025-11-25 clients.
 Check that it can read a target when your client starts it, because a sandbox that sets no_new_privs drops file capabilities.
 
 > [!CAUTION]
@@ -185,7 +214,7 @@ Check that it can read a target when your client starts it, because a sandbox th
 
 ## Development
 
-See [AGENTS.md](AGENTS.md) for the rules every change follows and the layout.
+See [AGENTS.md](AGENTS.md) for the rules every change follows and the layout, and [STYLE.md](STYLE.md) for how code, comments and docs are written.
 `cargo test` runs on Linux and on Windows.
 On Linux, `cargo test --target x86_64-pc-windows-gnu` runs the Windows build under Wine.
 It needs that Rust target and `x86_64-w64-mingw32-gcc`.

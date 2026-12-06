@@ -3,7 +3,7 @@ name = "mat_mcp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "mat-mcp"
@@ -15,3 +15,6 @@ mat = { workspace = true, features = ["disasm"] }
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

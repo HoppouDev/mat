@@ -3,9 +3,12 @@
 use crate::error::Result;
 use crate::sys;
 
-/// A running process. Fields the platform can't tell are empty.
-#[derive(Clone, Debug)]
+/// A running process.
+///
+/// Fields the platform can't tell are empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessInfo {
+    /// The process id.
     pub pid: i32,
     /// The kernel's short name (comm on Linux).
     pub name: String,
@@ -16,7 +19,9 @@ pub struct ProcessInfo {
 }
 
 impl ProcessInfo {
-    /// Whether `name` is its short name, exe file name or `argv[0]` file name, ignoring case. `argv[0]` catches Wine programs.
+    /// Returns whether `name` is its short name, exe file name or `argv[0]` file name, ignoring case.
+    ///
+    /// `argv[0]` catches Wine programs.
     pub fn is_named(&self, name: &str) -> bool {
         let argv0 = self
             .cmdline
@@ -29,12 +34,18 @@ impl ProcessInfo {
     }
 }
 
-/// Every process this platform lists. Processes that exit while listing are left out.
+/// Returns every process this platform lists.
+///
+/// Processes that exit while listing are left out.
+///
+/// # Errors
+///
+/// Returns [`crate::Error::Unsupported`] on Windows, or [`crate::Error::Io`] when `/proc` can't be listed.
 pub fn processes() -> Result<Vec<ProcessInfo>> {
     sys::processes()
 }
 
-/// Pids of the processes named `name`, except this one.
+/// Returns the pids of the processes named `name`, except this one.
 pub(crate) fn find_pids(name: &str) -> Result<Vec<i32>> {
     let me = std::process::id() as i32;
     Ok(processes()?

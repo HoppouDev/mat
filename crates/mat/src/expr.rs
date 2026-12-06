@@ -1,27 +1,38 @@
-//! Address expressions like `[[module.dll+0x10]+0x8]+0x48`. `[x]` reads the pointer at `x`. A `+` or `-` ends a module name only before a number or `[`, so `libstdc++.so.6` works. Quote names with spaces.
+//! Address expressions like `[[module.dll+0x10]+0x8]+0x48`.
+//!
+//! `[x]` reads the pointer at `x`.
+//! A `+` or `-` ends a module name only before a number or `[`, so `libstdc++.so.6` works.
+//! Names with spaces are quoted.
 
 use std::fmt;
 use std::str::FromStr;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, ParseError, Result};
 use crate::{Module, Process, find_module};
 
+/// An address, possibly reached through pointers and module bases.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
+    /// A plain address or offset.
     Num(usize),
     /// Base of the module with this file name, ignoring case.
     Module(String),
+    /// The pointer stored at an address.
     Deref(Box<Expr>),
+    /// The sum of two expressions.
     Add(Box<Expr>, Box<Expr>),
+    /// The difference of two expressions.
     Sub(Box<Expr>, Box<Expr>),
 }
 
 impl Expr {
-    pub fn parse(s: &str) -> Result<Self> {
-        let err = |reason: &str| Error::Parse {
-            input: s.to_owned(),
-            reason: reason.to_owned(),
-        };
+    /// Parses an expression such as `[[module.dll+0x10]+0x8]+0x48`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParseError`] that names the first problem in `s`.
+    pub fn parse(s: &str) -> Result<Self, ParseError> {
+        let err = |reason: &str| ParseError::new(s, reason);
         let b = s.as_bytes();
         let mut pos = 0;
         let e = expr(b, &mut pos).map_err(err)?;
@@ -32,13 +43,14 @@ impl Expr {
         Ok(e)
     }
 
-    /// `[[start]+o1]+o2` from `start` and offsets.
+    /// Builds `[[start]+o1]+o2` from `start` and offsets.
     pub fn chain(start: Expr, offsets: &[usize]) -> Self {
         offsets.iter().fold(start, |e, &off| {
             Expr::Add(Box::new(Expr::Deref(Box::new(e))), Box::new(Expr::Num(off)))
         })
     }
 
+    /// Returns whether evaluating needs the module list.
     pub fn uses_modules(&self) -> bool {
         match self {
             Expr::Num(_) => false,
@@ -78,8 +90,8 @@ impl Expr {
 }
 
 impl FromStr for Expr {
-    type Err = Error;
-    fn from_str(s: &str) -> Result<Self> {
+    type Err = ParseError;
+    fn from_str(s: &str) -> Result<Self, ParseError> {
         Expr::parse(s)
     }
 }
@@ -100,6 +112,18 @@ impl fmt::Display for Expr {
             Expr::Sub(a, b) => write!(f, "{a}-{b}"),
         }
     }
+}
+
+/// Parses a decimal or `0x` hex number, with `_` between digits allowed.
+///
+/// # Errors
+///
+/// Returns a [`ParseError`] for anything else.
+pub fn parse_number(s: &str) -> Result<usize, ParseError> {
+    number_at(s.as_bytes(), 0)
+        .filter(|&(_, end)| end == s.len())
+        .map(|(n, _)| n)
+        .ok_or_else(|| ParseError::new(s, "expected a decimal or 0x hex number"))
 }
 
 fn skip_ws(b: &[u8], pos: &mut usize) {
@@ -186,7 +210,7 @@ fn utf8(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-/// A number at `i` that ends at a token boundary, with its end.
+/// Returns the number at `i` that ends at a token boundary, with its end.
 fn number_at(b: &[u8], i: usize) -> Option<(usize, usize)> {
     let (radix, digits) = match b.get(i..i + 2) {
         Some(b"0x" | b"0X") => (16, i + 2),
@@ -258,5 +282,10 @@ mod tests {
             assert!(Expr::parse(bad).is_err(), "{bad:?} parsed");
         }
         assert!(!Expr::parse("[0x10]+8").unwrap().uses_modules());
+        assert_eq!(parse_number("0x31c").unwrap(), 0x31c);
+        assert_eq!(parse_number("1_000").unwrap(), 1000);
+        for bad in ["", "0x", "12a", "-1", "0x10+1"] {
+            assert!(parse_number(bad).is_err(), "{bad:?} parsed");
+        }
     }
 }

@@ -1,80 +1,114 @@
-//! The MCP tools: one schema and one handler per tool. None of them writes to a target.
+//! The MCP tools, with one schema and one handler per tool.
+//!
+//! None of them writes to a target.
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use mat::{
-    Cond, Expr, Guess, Module, Pattern, Process, Progress, PtrScanOptions, Resolve, ScanOptions,
-    Scope, Value, ValueType, module_label,
+    Cond, Expr, Guess, MAX_INSN_LEN, Module, Pattern, Process, Progress, PtrScanOptions, Resolve,
+    ScanOptions, Scope, Value, ValueType, module_label, parse_number,
 };
-
-use crate::search::{Search, Step};
 use serde_json::{Value as Json, json};
 
+use crate::search::{Search, Step};
+
 /// Most target memory one call returns, in bytes.
-pub const READ_CAP: usize = 4096;
+// One page is enough to explore a struct while keeping a model's context small.
+pub(crate) const READ_CAP: usize = 4096;
+/// Entries a list returns when no limit is given.
 const PAGE_DEFAULT: usize = 50;
+/// Most entries a list returns.
 const PAGE_MAX: usize = 1000;
+/// Bytes per row of `read_memory`.
+const ROW: usize = 16;
+/// The default range `find_refs` looks below an address.
+// One page covers the fields of most structs.
+const REFS_MAX_OFFSET: usize = 0x1000;
+/// The default instruction count of `disassemble`.
+const DISASM_COUNT: usize = 20;
+/// The default length of `read_memory` and `inspect`.
+const READ_DEFAULT: usize = 256;
+
+/// Which tool a condition is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// `scan_start`, which takes eq, range or unknown.
+    Start,
+    /// `scan_filter`, which takes every condition but unknown.
+    Filter,
+}
 
 /// State kept between calls.
 #[derive(Default)]
-pub struct Tools {
+pub(crate) struct Tools {
     search: Search,
     /// Chains from the last pointer_scan, for pointer_verify.
     chains: Vec<Expr>,
 }
 
-/// Every tool's definition, in a fixed order.
-pub fn list() -> Vec<Json> {
+/// Returns every tool's definition, in a fixed order.
+pub(crate) fn list() -> Vec<Json> {
+    [read_tools(), scan_tools(), pointer_tools(), code_tools()].concat()
+}
+
+/// Returns the tools that list and read memory.
+fn read_tools() -> Vec<Json> {
     vec![
         tool(
             "list_processes",
             "List running processes (pid, name, exe), optionally only those a name matches as a target would.",
-            json!({"name": {"type": "string", "description": "Process name to match"}, "offset": offset(), "limit": limit()}),
+            &json!({"name": {"type": "string", "description": "Process name to match"}, "offset": offset(), "limit": limit()}),
             &[],
         ),
         tool(
             "list_modules",
             "List the modules loaded in a process with base address and size, plus its pointer size.",
-            json!({"target": target(), "offset": offset(), "limit": limit()}),
+            &json!({"target": target(), "offset": offset(), "limit": limit()}),
             &["target"],
         ),
         tool(
             "list_regions",
             "List a process's readable memory regions with permissions and mapped file.",
-            json!({"target": target(), "writable_only": {"type": "boolean"}, "offset": offset(), "limit": limit()}),
+            &json!({"target": target(), "writable_only": {"type": "boolean"}, "offset": offset(), "limit": limit()}),
             &["target"],
         ),
         tool(
             "read_memory",
             "Hex-dump bytes at an address, with ?? for unreadable bytes.",
-            json!({"target": target(), "address": addr(), "length": bytes(256)}),
+            &json!({"target": target(), "address": addr(), "length": bytes(READ_DEFAULT)}),
             &["target", "address"],
         ),
         tool(
             "read_values",
             "Read typed values at one or more addresses.",
-            json!({"target": target(), "addresses": {"type": "array", "items": addr()}, "type": kind(),
+            &json!({"target": target(), "addresses": {"type": "array", "items": addr()}, "type": kind(),
                    "count": {"type": "integer", "description": "Consecutive values at each address, default 1"}}),
             &["target", "addresses"],
         ),
         tool(
             "resolve",
             "Evaluate an address expression and list every pointer it follows.",
-            json!({"target": target(), "address": addr()}),
+            &json!({"target": target(), "address": addr()}),
             &["target", "address"],
         ),
         tool(
             "inspect",
             "Guess what each pointer-sized slot at an address holds (pointer, floats, integers or text), to explore a struct.",
-            json!({"target": target(), "address": addr(), "length": bytes(256)}),
+            &json!({"target": target(), "address": addr(), "length": bytes(READ_DEFAULT)}),
             &["target", "address"],
         ),
+    ]
+}
+
+/// Returns the tools that scan for values.
+fn scan_tools() -> Vec<Json> {
+    vec![
         tool(
             "scan_start",
             "Start a scan of a process for values of a type: eq or range for a value you can see, unknown to snapshot memory for one you can't. Replaces the current scan.",
-            json!({"target": target(), "type": kind(),
+            &json!({"target": target(), "type": kind(),
                    "condition": {"type": "string", "enum": ["eq", "range", "unknown"]},
                    "value": value(), "min": value(), "max": value(),
                    "tolerance": {"type": "number", "description": "Match floats within this distance for eq"},
@@ -86,7 +120,7 @@ pub fn list() -> Vec<Json> {
         tool(
             "scan_filter",
             "Keep the scan's candidates that match a condition now. ne, gt and lt compare with value, changed, unchanged, increased, decreased and delta with the last step.",
-            json!({"condition": {"type": "string", "enum": ["eq", "ne", "gt", "lt", "range", "changed", "unchanged", "increased", "decreased", "delta"]},
+            &json!({"condition": {"type": "string", "enum": ["eq", "ne", "gt", "lt", "range", "changed", "unchanged", "increased", "decreased", "delta"]},
                    "value": value(), "min": value(), "max": value(),
                    "tolerance": {"type": "number", "description": "Match floats within this distance for eq"}}),
             &["condition"],
@@ -94,19 +128,19 @@ pub fn list() -> Vec<Json> {
         tool(
             "scan_undo",
             "Step the scan back to before its last filter (five steps are kept).",
-            json!({}),
+            &json!({}),
             &[],
         ),
         tool(
             "scan_results",
             "A page of the scan's candidates with their saved and current values, or only the count while the scan is still a snapshot.",
-            json!({"offset": offset(), "limit": limit()}),
+            &json!({"offset": offset(), "limit": limit()}),
             &[],
         ),
         tool(
             "find",
             "Find a byte pattern (hex with ?? wildcards), UTF-8 or UTF-16 text in a process. With a module it is a code signature, and rip or abs resolve the address each match leads to.",
-            json!({"target": target(), "pattern": {"type": "string"},
+            &json!({"target": target(), "pattern": {"type": "string"},
                    "kind": {"type": "string", "enum": ["hex", "text", "utf16"], "description": "Default hex"},
                    "module": {"type": "string", "description": "Search only this module's image"},
                    "scope": scope(), "align": {"type": "integer"},
@@ -115,17 +149,23 @@ pub fn list() -> Vec<Json> {
                    "offset": offset(), "limit": limit()}),
             &["target", "pattern"],
         ),
+    ]
+}
+
+/// Returns the tools that follow pointers.
+fn pointer_tools() -> Vec<Json> {
+    vec![
         tool(
             "find_refs",
             "Find pointers to the bytes up to max_offset before an address, static ones (inside a module) first.",
-            json!({"target": target(), "address": addr(), "max_offset": {"type": "integer", "description": "Default 0x1000"},
+            &json!({"target": target(), "address": addr(), "max_offset": {"type": "integer", "description": "Default 0x1000"},
                    "scope": scope(), "offset": offset(), "limit": limit()}),
             &["target", "address"],
         ),
         tool(
             "pointer_scan",
             "Find pointer chains from static addresses to an address. Keeps every chain for pointer_verify and returns a page of them, shortest first.",
-            json!({"target": target(), "address": addr(),
+            &json!({"target": target(), "address": addr(),
                    "depth": {"type": "integer", "description": "Most pointers to follow, default 4"},
                    "max_offset": {"type": "integer", "description": "Largest offset after each pointer, default 0x1000"},
                    "max_chains": {"type": "integer", "description": "Stop after this many chains, default 10000"},
@@ -135,21 +175,27 @@ pub fn list() -> Vec<Json> {
         tool(
             "pointer_verify",
             "Keep only the chains that still lead to an address, for example after restarting the program and finding the value again. Checks the chains kept from pointer_scan, or the given ones.",
-            json!({"target": target(), "address": addr(),
+            &json!({"target": target(), "address": addr(),
                    "chains": {"type": "array", "items": addr()}, "offset": offset(), "limit": limit()}),
             &["target", "address"],
         ),
+    ]
+}
+
+/// Returns the tools that read code.
+fn code_tools() -> Vec<Json> {
+    vec![
         tool(
             "disassemble",
             "Disassemble x86 instructions at an address, with branch and data targets labelled module+offset.",
-            json!({"target": target(), "address": addr(),
+            &json!({"target": target(), "address": addr(),
                    "count": {"type": "integer", "description": "Instructions, default 20, at most 273 (4096 bytes)"}}),
             &["target", "address"],
         ),
         tool(
             "find_code_refs",
             "Find the instructions in a module's code that name an address, such as a pointer chain's static root, with the rip or abs field that holds it.",
-            json!({"target": target(), "address": addr(),
+            &json!({"target": target(), "address": addr(),
                    "module": {"type": "string", "description": "Module whose code to search, default the module containing the address"},
                    "offset": offset(), "limit": limit()}),
             &["target", "address"],
@@ -157,14 +203,15 @@ pub fn list() -> Vec<Json> {
         tool(
             "make_signature",
             "Make verified code signatures: one at a code address, or for a static up to three at the code that names it. Each comes with the module and the rip or abs to pass to find so the address is found again after a rebuild.",
-            json!({"target": target(), "address": addr(),
+            &json!({"target": target(), "address": addr(),
                    "module": {"type": "string", "description": "Module whose code to search, default the module containing the address"}}),
             &["target", "address"],
         ),
     ]
 }
 
-fn tool(name: &str, description: &str, props: Json, required: &[&str]) -> Json {
+/// Builds one read-only tool definition.
+fn tool(name: &str, description: &str, props: &Json, required: &[&str]) -> Json {
     json!({
         "name": name,
         "description": description,
@@ -173,41 +220,51 @@ fn tool(name: &str, description: &str, props: Json, required: &[&str]) -> Json {
     })
 }
 
+/// Returns the schema of a target argument.
 fn target() -> Json {
     json!({"type": "string", "description": "Process id or process name"})
 }
 
+/// Returns the schema of an address argument.
 fn addr() -> Json {
     json!({"type": "string", "description": "Address expression: 0x7f00, module.dll+0x10, [x] reads the pointer at x"})
 }
 
+/// Returns the schema of a value type argument.
 fn kind() -> Json {
     json!({"type": "string", "enum": ValueType::ALL.map(ValueType::name), "description": "Value type, default f32"})
 }
 
+/// Returns the schema of a value argument.
 fn value() -> Json {
     json!({"type": ["number", "string"], "description": "A number, or a string for hex (0x10) or exact 64-bit values"})
 }
 
+/// Returns the schema of a scope argument.
 fn scope() -> Json {
     json!({"type": "string", "enum": ["writable", "all"], "description": "Regions to search, default writable"})
 }
 
+/// Returns the schema of a list's offset argument.
 fn offset() -> Json {
     json!({"type": "integer", "description": "Entries to skip, default 0"})
 }
 
+/// Returns the schema of a list's limit argument.
 fn limit() -> Json {
     json!({"type": "integer", "description": "Entries to return, default 50, at most 1000"})
 }
 
+/// Returns the schema of a length argument.
 fn bytes(default: usize) -> Json {
     json!({"type": "integer", "description": format!("Bytes, default {default}, at most {READ_CAP}")})
 }
 
 impl Tools {
-    /// Runs tool `name`, or gives `None` when there is no such tool. Long operations count into `progress`, which a client can cancel.
-    pub fn call(
+    /// Runs tool `name`, or gives `None` when there is no such tool.
+    ///
+    /// Long operations count into `progress`, which a client can cancel.
+    pub(crate) fn call(
         &mut self,
         name: &str,
         args: &Json,
@@ -245,23 +302,24 @@ impl Tools {
             progress: Some(Arc::clone(progress)),
             ..Default::default()
         };
-        let cond = condition(args, ty, true)?;
+        let cond = condition(args, ty, Stage::Start)?;
         step_json(self.search.start(&p, ty, cond, &opts)?)
     }
 
     fn scan_filter(&mut self, args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
         let ty = self.search.current()?.ty;
-        let cond = condition(args, ty, false)?.context("a filter needs a condition")?;
+        let cond = condition(args, ty, Stage::Filter)?.context("a filter needs a condition")?;
         step_json(self.search.filter(&cond, progress)?)
     }
 
     fn pointer_scan(&mut self, args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
         let p = open(args)?;
         let at = address(&p, args, "address")?;
+        let defaults = PtrScanOptions::default();
         let opts = PtrScanOptions {
-            depth: number(args, "depth", 4)?,
-            max_offset: number(args, "max_offset", 0x1000)?,
-            limit: number(args, "max_chains", 10_000)?,
+            depth: number(args, "depth", defaults.depth)?,
+            max_offset: number(args, "max_offset", defaults.max_offset)?,
+            limit: number(args, "max_chains", defaults.limit)?,
             scope: scope_of(args),
             progress: Some(Arc::clone(progress)),
         };
@@ -279,35 +337,31 @@ impl Tools {
         }
         let before = self.chains.len();
         let mut mods = Vec::new();
-        self.chains.retain(|c| {
-            p.resolve_cached(&mut mods, c)
-                .is_ok_and(|path| path.last() == Some(&at))
-        });
+        self.chains
+            .retain(|c| p.resolve_cached(&mut mods, c).is_ok_and(|r| r.addr == at));
         chains_json(&self.chains, before, args)
     }
 }
 
+/// Returns the string argument `key`.
 fn text<'a>(args: &'a Json, key: &str) -> anyhow::Result<&'a str> {
     args[key]
         .as_str()
         .with_context(|| format!("`{key}` must be a string"))
 }
 
-/// A non-negative integer, as a JSON number or a decimal or 0x string.
+/// Returns the non-negative integer argument `key`, as a JSON number or a decimal or 0x string.
 fn number(args: &Json, key: &str, default: usize) -> anyhow::Result<usize> {
     let bad = || format!("`{key}` must be a non-negative integer");
     match &args[key] {
         Json::Null => Ok(default),
         Json::Number(n) => Ok(n.as_u64().with_context(bad)? as usize),
-        Json::String(s) => Ok(match s.strip_prefix("0x") {
-            Some(h) => usize::from_str_radix(h, 16),
-            None => s.parse(),
-        }
-        .with_context(bad)?),
+        Json::String(s) => Ok(parse_number(s).with_context(bad)?),
         _ => bail!(bad()),
     }
 }
 
+/// Opens the process the `target` argument names.
 fn open(args: &Json) -> anyhow::Result<Process> {
     let target = text(args, "target")?;
     Ok(match target.parse::<i32>() {
@@ -316,15 +370,17 @@ fn open(args: &Json) -> anyhow::Result<Process> {
     })
 }
 
+/// Parses an address expression.
 fn expr(s: &str) -> anyhow::Result<Expr> {
     Ok(Expr::parse(s)?)
 }
 
-/// The address `args[key]` resolves to.
+/// Returns the address `args[key]` resolves to.
 fn address(p: &Process, args: &Json, key: &str) -> anyhow::Result<usize> {
-    Ok(*p.resolve(&expr(text(args, key)?)?)?.last().unwrap())
+    Ok(p.resolve(&expr(text(args, key)?)?)?.addr)
 }
 
+/// Returns the `type` argument, `f32` by default.
 fn value_type(args: &Json) -> anyhow::Result<ValueType> {
     match &args["type"] {
         Json::Null => Ok(ValueType::F32),
@@ -332,7 +388,7 @@ fn value_type(args: &Json) -> anyhow::Result<ValueType> {
     }
 }
 
-/// `offset` and `limit`, with the limit capped.
+/// Returns the `offset` and `limit` arguments, with the limit capped.
 fn page(args: &Json) -> anyhow::Result<(usize, usize)> {
     let limit = number(args, "limit", PAGE_DEFAULT)?;
     if limit > PAGE_MAX {
@@ -345,22 +401,23 @@ fn page(args: &Json) -> anyhow::Result<(usize, usize)> {
 fn capped(bytes: usize) -> anyhow::Result<()> {
     if bytes > READ_CAP {
         bail!(
-            "a call returns at most {READ_CAP} bytes of target memory, not {bytes}; ask for less"
+            "a call returns at most {READ_CAP} bytes of target memory, not {bytes}, so ask for less"
         );
     }
     Ok(())
 }
 
-pub fn hex(a: usize) -> String {
+/// Formats an address as `0x` hex.
+pub(crate) fn hex(a: usize) -> String {
     format!("{a:#x}")
 }
 
-/// A JSON number where it fits, else a string (NaN, inf).
-pub fn value_json(v: &Value) -> Json {
+/// Returns a JSON number where it fits, else a string such as `NaN` or `inf`.
+pub(crate) fn value_json(v: &Value) -> Json {
     serde_json::from_str(&v.to_string()).unwrap_or_else(|_| json!(v.to_string()))
 }
 
-/// Fails on errors that mean the whole process is out of reach.
+/// Fails on errors that mean the whole process is out of reach, and returns the others as text.
 fn fatal(e: anyhow::Error) -> anyhow::Result<String> {
     match e.downcast_ref::<mat::Error>() {
         Some(m) if m.is_fatal() => Err(e),
@@ -368,6 +425,7 @@ fn fatal(e: anyhow::Error) -> anyhow::Result<String> {
     }
 }
 
+/// Lists processes.
 fn list_processes(args: &Json) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
     let name = args["name"].as_str();
@@ -376,13 +434,14 @@ fn list_processes(args: &Json) -> anyhow::Result<Json> {
         .iter()
         .filter(|p| name.is_none_or(|n| p.is_named(n)))
         .collect();
-    // command lines are left out, because they can hold secrets
+    // Command lines are left out, because they can hold secrets.
     let rows: Vec<Json> = (matched.iter().skip(offset).take(limit))
         .map(|p| json!({"pid": p.pid, "name": p.name, "exe": p.exe}))
         .collect();
     Ok(json!({"total": matched.len(), "processes": rows}))
 }
 
+/// Lists modules.
 fn list_modules(args: &Json) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
     let p = open(args)?;
@@ -393,45 +452,44 @@ fn list_modules(args: &Json) -> anyhow::Result<Json> {
     Ok(json!({"ptr_size": p.ptr_size(), "total": mods.len(), "modules": rows}))
 }
 
+/// Lists readable regions.
 fn list_regions(args: &Json) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
     let writable = args["writable_only"].as_bool().unwrap_or(false);
     let regions: Vec<_> = (open(args)?.readable_regions()?.into_iter())
         .filter(|r| !writable || r.writable)
         .collect();
-    let flag = |on, c| if on { c } else { '-' };
     let rows: Vec<Json> = (regions.iter().skip(offset).take(limit))
         .map(|r| {
-            let perms: String = [flag(r.readable, 'r'), flag(r.writable, 'w'), flag(r.executable, 'x')]
-                .into_iter()
-                .collect();
-            json!({"start": hex(r.start), "end": hex(r.end), "size": r.end - r.start, "perms": perms, "name": r.name})
+            json!({"start": hex(r.start), "end": hex(r.end), "size": r.end - r.start, "perms": r.perms(), "name": r.name})
         })
         .collect();
     Ok(json!({"total": regions.len(), "regions": rows}))
 }
 
+/// Hex-dumps memory.
 fn read_memory(args: &Json) -> anyhow::Result<Json> {
-    let len = number(args, "length", 256)?;
+    let len = number(args, "length", READ_DEFAULT)?;
     capped(len)?;
     let p = open(args)?;
     let at = address(&p, args, "address")?;
     let (bytes, runs) = p.read_runs(at, len)?;
     let readable = |i: usize| runs.iter().any(|&(a, b)| (a..b).contains(&i));
-    let rows: Vec<String> = (bytes.chunks(16).enumerate())
+    let rows: Vec<String> = (bytes.chunks(ROW).enumerate())
         .map(|(row, chunk)| {
             let cells: Vec<String> = (chunk.iter().enumerate())
-                .map(|(i, b)| match readable(row * 16 + i) {
+                .map(|(i, b)| match readable(row * ROW + i) {
                     true => format!("{b:02x}"),
                     false => "??".into(),
                 })
                 .collect();
-            format!("{:#x}  {}", at + row * 16, cells.join(" "))
+            format!("{:#x}  {}", at + row * ROW, cells.join(" "))
         })
         .collect();
     Ok(json!({"address": hex(at), "rows": rows}))
 }
 
+/// Reads typed values at several addresses.
 fn read_values(args: &Json) -> anyhow::Result<Json> {
     let ty = value_type(args)?;
     let count = number(args, "count", 1)?.max(1);
@@ -447,14 +505,10 @@ fn read_values(args: &Json) -> anyhow::Result<Json> {
     let mut rows = Vec::with_capacity(exprs.len());
     for e in &exprs {
         let read = expr(e)
-            .and_then(|x| Ok(*p.resolve_cached(&mut mods, &x)?.last().unwrap()))
+            .and_then(|x| Ok(p.resolve_cached(&mut mods, &x)?.addr))
             .and_then(|at| {
-                let bytes = p.read_bytes(at, want)?;
-                if bytes.len() < want {
-                    bail!("{at:#x}: only {} of {want} bytes readable", bytes.len());
-                }
-                let vals: Vec<Json> = (bytes.chunks_exact(ty.size()))
-                    .map(|b| value_json(&ty.decode(b)))
+                let vals: Vec<Json> = (p.read_array(at, ty, count)?.iter())
+                    .map(value_json)
                     .collect();
                 Ok(json!({"address": e, "at": hex(at), "values": vals}))
             });
@@ -466,17 +520,24 @@ fn read_values(args: &Json) -> anyhow::Result<Json> {
     Ok(json!({"type": ty.name(), "results": rows}))
 }
 
+/// Evaluates an address expression.
 fn resolve(args: &Json) -> anyhow::Result<Json> {
     let p = open(args)?;
-    let path = p.resolve(&expr(text(args, "address")?)?)?;
-    let at = *path.last().unwrap();
+    let resolved = p.resolve(&expr(text(args, "address")?)?)?;
+    let at = resolved.addr;
     let mods = p.modules()?;
-    let path: Vec<String> = path.iter().map(|&a| hex(a)).collect();
+    let path: Vec<String> = resolved
+        .reads
+        .iter()
+        .chain([&at])
+        .map(|&a| hex(a))
+        .collect();
     Ok(json!({"path": path, "address": hex(at), "label": module_label(&mods, at)}))
 }
 
+/// Guesses what each slot holds.
 fn inspect(args: &Json) -> anyhow::Result<Json> {
-    let len = number(args, "length", 256)?;
+    let len = number(args, "length", READ_DEFAULT)?;
     capped(len)?;
     let p = open(args)?;
     let at = address(&p, args, "address")?;
@@ -496,7 +557,7 @@ fn inspect(args: &Json) -> anyhow::Result<Json> {
     Ok(json!({"address": hex(at), "slots": slots}))
 }
 
-/// A value argument as text for [`ValueType::parse`].
+/// Returns a value argument as text for [`ValueType::parse`].
 fn value_text<'a>(args: &'a Json, key: &str) -> anyhow::Result<Cow<'a, str>> {
     match &args[key] {
         Json::Number(n) => Ok(Cow::Owned(n.to_string())),
@@ -505,8 +566,9 @@ fn value_text<'a>(args: &'a Json, key: &str) -> anyhow::Result<Cow<'a, str>> {
     }
 }
 
-/// The condition in `args`. A first scan takes eq, range or unknown (`None`), a filter any other.
-fn condition(args: &Json, ty: ValueType, first: bool) -> anyhow::Result<Option<Cond>> {
+/// Returns the condition in `args`, or `None` for an unknown value.
+fn condition(args: &Json, ty: ValueType, stage: Stage) -> anyhow::Result<Option<Cond>> {
+    let first = stage == Stage::Start;
     let name = text(args, "condition")?;
     let v = |key| -> anyhow::Result<Value> { Ok(ty.parse(&value_text(args, key)?)?) };
     let tolerance = args["tolerance"].as_f64();
@@ -532,7 +594,7 @@ fn condition(args: &Json, ty: ValueType, first: bool) -> anyhow::Result<Option<C
     }))
 }
 
-/// A scan step: its count and first candidates.
+/// Returns a scan step's count and first candidates.
 fn step_json(s: &Step) -> anyhow::Result<Json> {
     let shown: Vec<Json> = (s.cands.iter().take(PAGE_DEFAULT))
         .map(|(a, v)| json!({"address": hex(*a), "value": value_json(v)}))
@@ -543,6 +605,7 @@ fn step_json(s: &Step) -> anyhow::Result<Json> {
     )
 }
 
+/// Returns a page of candidates with their saved and current values.
 fn scan_results(s: &Step, args: &Json) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
     if s.is_snapshot() {
@@ -550,6 +613,7 @@ fn scan_results(s: &Step, args: &Json) -> anyhow::Result<Json> {
     }
     let end = offset.saturating_add(limit).min(s.cands.len());
     let rows = &s.cands[offset.min(end)..end];
+    // Each candidate returns its saved and its current value.
     capped(rows.len() * s.ty.size() * 2)?;
     let addrs: Vec<usize> = rows.iter().map(|&(a, _)| a).collect();
     let now = s.open()?.read_values(&addrs, s.ty)?;
@@ -561,6 +625,7 @@ fn scan_results(s: &Step, args: &Json) -> anyhow::Result<Json> {
     Ok(json!({"count": s.cands.len(), "snapshot": false, "candidates": rows}))
 }
 
+/// Returns the scope the `module` and `scope` arguments ask for.
 fn scope_of(args: &Json) -> Scope {
     match (args["module"].as_str(), args["scope"].as_str()) {
         (Some(m), _) => Scope::Module(m.to_owned()),
@@ -569,7 +634,7 @@ fn scope_of(args: &Json) -> Scope {
     }
 }
 
-/// A page of `chains`, out of `before` checked or found.
+/// Returns a page of `chains`, out of `before` checked or found.
 fn chains_json(chains: &[Expr], before: usize, args: &Json) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
     let shown: Vec<String> = chains
@@ -581,6 +646,7 @@ fn chains_json(chains: &[Expr], before: usize, args: &Json) -> anyhow::Result<Js
     Ok(json!({"checked": before, "total": chains.len(), "chains": shown}))
 }
 
+/// Finds a pattern, and resolves each match for a signature.
 fn find(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
     let text_arg = text(args, "pattern")?;
@@ -629,6 +695,7 @@ fn find(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
     Ok(json!({"total": hits.len(), "matches": rows}))
 }
 
+/// Finds pointers into a range.
 fn find_refs(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
     let p = open(args)?;
@@ -639,7 +706,7 @@ fn find_refs(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
         ..Default::default()
     };
     let mods = p.modules()?;
-    let max = number(args, "max_offset", 0x1000)?;
+    let max = number(args, "max_offset", REFS_MAX_OFFSET)?;
     let mut hits: Vec<_> = (p.refs(at, max, &opts)?.into_iter())
         .map(|(loc, ptr)| (module_label(&mods, loc), loc, ptr))
         .collect();
@@ -652,10 +719,7 @@ fn find_refs(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
     Ok(json!({"total": hits.len(), "refs": rows}))
 }
 
-/// The longest x86 instruction, for the read cap of `disassemble`.
-const MAX_INSN: usize = 15;
-
-/// The module named in `args`, else the one containing `at`.
+/// Returns the module named in `args`, else the one containing `at`.
 fn module_for<'a>(mods: &'a [Module], at: usize, args: &Json) -> anyhow::Result<&'a Module> {
     match args["module"].as_str() {
         Some(name) => Ok(mat::find_module(mods, name)?),
@@ -665,7 +729,7 @@ fn module_for<'a>(mods: &'a [Module], at: usize, args: &Json) -> anyhow::Result<
     }
 }
 
-/// How `find` resolves a signature's match, as its arguments.
+/// Returns how `find` resolves a signature's match, as its arguments.
 fn resolve_args(how: Resolve) -> Json {
     match how {
         Resolve::Here => json!({}),
@@ -674,9 +738,10 @@ fn resolve_args(how: Resolve) -> Json {
     }
 }
 
+/// Disassembles instructions.
 fn disassemble(args: &Json) -> anyhow::Result<Json> {
-    let count = number(args, "count", 20)?;
-    capped(count.saturating_mul(MAX_INSN))?;
+    let count = number(args, "count", DISASM_COUNT)?;
+    capped(count.saturating_mul(MAX_INSN_LEN))?;
     let p = open(args)?;
     let at = address(&p, args, "address")?;
     let mods = p.modules()?;
@@ -692,6 +757,7 @@ fn disassemble(args: &Json) -> anyhow::Result<Json> {
     Ok(json!({"address": hex(at), "label": module_label(&mods, at), "instructions": rows}))
 }
 
+/// Finds the code that names an address.
 fn find_code_refs(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
     let p = open(args)?;
@@ -702,13 +768,14 @@ fn find_code_refs(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json>
     let rows: Vec<Json> = (refs.iter().skip(offset).take(limit))
         .map(|r| {
             let mut row = json!({"instruction": hex(r.insn), "label": module_label(&mods, r.insn)});
-            row["resolve"] = resolve_args(r.resolve());
+            row["resolve"] = resolve_args(r.resolve);
             row
         })
         .collect();
     Ok(json!({"module": md.name(), "total": refs.len(), "refs": rows}))
 }
 
+/// Makes verified signatures for an address.
 fn make_signature(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
     let p = open(args)?;
     let at = address(&p, args, "address")?;

@@ -1,36 +1,48 @@
-//! MCP over stdio: one JSON-RPC message per line. Serves 2026-07-28 clients statelessly and 2025-11-25 clients after `initialize`.
+//! MCP over stdio, with one JSON-RPC message per line.
+//!
+//! It serves 2026-07-28 clients statelessly and 2025-11-25 clients after `initialize`.
 
 use std::io::{BufRead, Write};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use anyhow::anyhow;
 use mat::Progress;
 use serde_json::{Value as Json, json};
 
 use crate::tools::{self, Tools};
 
 /// The stateless revision, with per-request `_meta` and `server/discover`.
-pub const MODERN: &str = "2026-07-28";
+pub(crate) const MODERN: &str = "2026-07-28";
 /// The last revision with an `initialize` handshake.
-pub const LEGACY: &str = "2025-11-25";
+pub(crate) const LEGACY: &str = "2025-11-25";
+/// The `_meta` key of a request's protocol version.
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+/// The `_meta` key of a request's client capabilities.
 const CAPS_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+/// The `_meta` key of a result's server info.
 const INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
 
+/// JSON-RPC's code for a line that is not JSON.
 const PARSE_ERROR: i64 = -32700;
+/// JSON-RPC's code for an unknown method.
 const METHOD_NOT_FOUND: i64 = -32601;
+/// JSON-RPC's code for bad parameters.
 const INVALID_PARAMS: i64 = -32602;
+/// MCP's code for a protocol version this server does not speak.
 const UNSUPPORTED_VERSION: i64 = -32022;
 
-/// The tool list only changes with a new binary and holds no user data.
+/// How long clients may cache the tool list, one hour in milliseconds.
+// The tool list only changes with a new binary and holds no user data.
 const LIST_TTL_MS: u64 = 3_600_000;
+/// The shortest gap between progress notifications.
+// Twice a second is smooth for a person and cheap for the client.
 const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 
+/// The server's guide for clients, sent with `initialize` and `server/discover`.
 const INSTRUCTIONS: &str = "Reads another process's memory. Addresses are expressions: 0x7f00, module.dll+0x10, and [x] reads the pointer at x, as in [[module.dll+0x10]+0x8]+0x48. To find a value: scan_start with eq and the value you see, change it in the program, then scan_filter (eq, changed, decreased, ...) until few candidates remain. pointer_scan the address for chains from a static, and after restarting the program find the value again and pointer_verify. make_signature on a chain's static root gives code signatures that survive rebuilds, and find with module, pattern and rip or abs resolves the static again. Every call returns at most 4096 bytes of target memory.";
 
+/// A JSON-RPC error reply.
 struct RpcError {
     code: i64,
     message: String,
@@ -38,6 +50,7 @@ struct RpcError {
 }
 
 impl RpcError {
+    /// Builds an error without data.
     fn new(code: i64, message: impl Into<String>) -> Self {
         RpcError {
             code,
@@ -50,8 +63,16 @@ impl RpcError {
 /// The running tool call, so a cancel read by the input thread can reach it.
 type Running = Mutex<Option<(Json, Arc<Progress>)>>;
 
-/// Serves `input` until it closes and returns `out`. Calls run one at a time, in order.
-pub fn serve<R: BufRead, W: Write + Send>(input: R, out: W) -> anyhow::Result<W> {
+/// Locks `m`, ignoring poison.
+// A panic in the worker re-panics when its scope ends, so poisoned data is never used.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Serves `input` until it closes and returns `out`.
+///
+/// Calls run one at a time, in order.
+pub(crate) fn serve<R: BufRead, W: Write + Send>(input: R, out: W) -> anyhow::Result<W> {
     let out = Mutex::new(out);
     let running: Running = Mutex::new(None);
     let (send, requests) = channel::<Json>();
@@ -87,12 +108,12 @@ pub fn serve<R: BufRead, W: Write + Send>(input: R, out: W) -> anyhow::Result<W>
         drop(send);
         Ok(())
     })?;
-    Ok(out.into_inner().unwrap())
+    Ok(out.into_inner().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// Cancels the running call if it is `id`.
 fn cancel(running: &Running, id: &Json) {
-    if let Some((current, progress)) = running.lock().unwrap().as_ref()
+    if let Some((current, progress)) = lock(running).as_ref()
         && current == id
     {
         progress.cancel();
@@ -101,12 +122,13 @@ fn cancel(running: &Running, id: &Json) {
 
 /// Writes one message as one line.
 fn write<W: Write>(out: &Mutex<W>, msg: &Json) {
-    let mut out = out.lock().unwrap();
+    let mut out = lock(out);
     if let Err(e) = writeln!(out, "{msg}").and_then(|()| out.flush()) {
         tracing::warn!("writing a reply failed: {e}");
     }
 }
 
+/// Builds the error reply to `id`.
 fn failure(id: &Json, e: RpcError) -> Json {
     let mut error = json!({"code": e.code, "message": e.message});
     if let Some(data) = e.data {
@@ -115,11 +137,14 @@ fn failure(id: &Json, e: RpcError) -> Json {
     json!({"jsonrpc": "2.0", "id": id, "error": error})
 }
 
+/// Returns this server's name and version.
 fn server_info() -> Json {
     json!({"name": "mat-mcp", "version": env!("CARGO_PKG_VERSION")})
 }
 
-/// Whether a request is modern, from its `_meta`. Legacy requests only count after `initialize`.
+/// Returns whether a request is modern, from its `_meta`.
+///
+/// Legacy requests only count after `initialize`.
 fn era(params: &Json, legacy: bool) -> Result<bool, RpcError> {
     let meta = &params["_meta"];
     match meta.get(VERSION_KEY).and_then(Json::as_str) {
@@ -153,6 +178,7 @@ fn cacheable(result: &mut Json) {
     result["cacheScope"] = json!("public");
 }
 
+/// The worker's state.
 struct Server<'a, W> {
     out: &'a Mutex<W>,
     running: &'a Running,
@@ -161,8 +187,9 @@ struct Server<'a, W> {
 }
 
 impl<W: Write + Send> Server<'_, W> {
+    /// Answers one request.
     fn handle(&mut self, req: &Json) {
-        // notifications such as notifications/initialized need no reply
+        // Notifications such as notifications/initialized need no reply.
         let Some(id) = req.get("id") else { return };
         let method = req["method"].as_str().unwrap_or_default();
         match self.dispatch(method, &req["params"], id) {
@@ -175,7 +202,7 @@ impl<W: Write + Send> Server<'_, W> {
         }
     }
 
-    /// The reply to a request, or `None` for a cancelled call.
+    /// Returns the reply to a request, or `None` for a cancelled call.
     fn dispatch(
         &mut self,
         method: &str,
@@ -231,6 +258,7 @@ impl<W: Write + Send> Server<'_, W> {
         Some(Ok(result))
     }
 
+    /// Runs a tool call.
     fn call(&mut self, params: &Json, id: &Json) -> Option<Result<Json, RpcError>> {
         let name = params["name"].as_str().unwrap_or_default();
         let args = match &params["arguments"] {
@@ -238,25 +266,18 @@ impl<W: Write + Send> Server<'_, W> {
             a => a,
         };
         let progress = Arc::new(Progress::default());
-        *self.running.lock().unwrap() = Some((id.clone(), Arc::clone(&progress)));
+        *lock(self.running) = Some((id.clone(), Arc::clone(&progress)));
         let token = params["_meta"].get("progressToken").cloned();
         let tools = &mut self.tools;
         let outcome = with_ticker(self.out, token, &progress, || {
-            // a bug in one tool fails that call instead of the whole server
-            catch_unwind(AssertUnwindSafe(|| tools.call(name, args, &progress))).unwrap_or_else(
-                |_| {
-                    Some(Err(anyhow!(
-                        "{name} failed unexpectedly, see the server's log"
-                    )))
-                },
-            )
+            tools.call(name, args, &progress)
         });
-        *self.running.lock().unwrap() = None;
+        *lock(self.running) = None;
         let Some(outcome) = outcome else {
             let e = RpcError::new(INVALID_PARAMS, format!("no tool {name}"));
             return Some(Err(e));
         };
-        // the spec asks for no reply to a cancelled call
+        // The spec asks for no reply to a cancelled call.
         if progress.is_cancelled() {
             return None;
         }

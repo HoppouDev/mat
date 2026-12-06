@@ -1,4 +1,6 @@
-//! One function per subcommand. Only `write` changes a target (hard rule 1).
+//! One function per subcommand.
+//!
+//! Only `write` changes a target (hard rule 1).
 
 use std::fs::File;
 use std::path::Path;
@@ -6,26 +8,41 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use clap::CommandFactory;
 use mat::{
-    Cond, Expr, Guess, Pattern, Process, PtrScanOptions, Resolve, ScanOptions, Scope, Value,
-    ValueType, module_label,
+    Expr, Guess, Process, PtrScanOptions, Resolve, SNAPSHOT_LIST_MAX, ScanOptions, Scope,
+    module_label,
 };
 use serde_json::{Value as Json, json};
 
-use crate::args::{Cli, FilterCond, ScanArgs, ScanCond, Target, eq_cond, shell_word};
+use crate::args::{
+    Cli, CompletionsArgs, DisasmArgs, DumpArgs, FilterCmd, FindArgs, InspectArgs, MakesigArgs,
+    OffsetArgs, PsArgs, PtrscanArgs, ReadArgs, RefsArgs, ResolveArgs, ScanCmd, SessionArgs,
+    SigArgs, Target, TargetArgs, WatchArgs, WriteArgs, shell_word,
+};
 use crate::output::{
-    SHOW, hex, hexdump, joined, perms, print_json, readable, report, value_json, with_progress,
+    SHOW, hex, hexdump, joined, print_json, readable, report, value_json, with_progress,
 };
 use crate::session::{self, Session, new_snapshot_path, push_history, with_suffix};
 
-/// More candidates than this stay in the snapshot.
-const LIST_LIMIT: u64 = 100_000;
+/// How results are printed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Format {
+    Text,
+    Json,
+}
 
-pub struct Ctx {
-    pub json: bool,
+/// Settings every command shares.
+pub(crate) struct Ctx {
+    pub format: Format,
     pub ptr_size: Option<usize>,
 }
 
 impl Ctx {
+    /// Returns whether results are printed as JSON.
+    fn json(&self) -> bool {
+        self.format == Format::Json
+    }
+
+    /// Opens the target, with the pointer size overridden when asked.
     fn open(&self, t: &Target) -> anyhow::Result<Process> {
         let p = match t {
             Target::Pid(pid) => Process::open(*pid)?,
@@ -37,29 +54,21 @@ impl Ctx {
         })
     }
 
+    /// Opens the process with `pid`.
     fn open_pid(&self, pid: i32) -> anyhow::Result<Process> {
         self.open(&Target::Pid(pid))
     }
 }
 
-/// `count` consecutive values of `ty` at `addr`.
-fn read_array(p: &Process, addr: usize, ty: ValueType, count: usize) -> anyhow::Result<Vec<Value>> {
-    let want = ty.size() * count;
-    let buf = p.read_bytes(addr, want)?;
-    if buf.len() < want {
-        bail!("{addr:#x}: only {} of {want} bytes readable", buf.len());
-    }
-    Ok(buf.chunks_exact(ty.size()).map(|b| ty.decode(b)).collect())
-}
-
-pub fn maps(ctx: &Ctx, target: &Target) -> anyhow::Result<()> {
-    let regions = ctx.open(target)?.readable_regions()?;
-    if ctx.json {
+/// Lists the readable regions.
+pub(crate) fn maps(ctx: &Ctx, a: &TargetArgs) -> anyhow::Result<()> {
+    let regions = ctx.open(&a.target)?.readable_regions()?;
+    if ctx.json() {
         let rows: Vec<Json> = regions
             .iter()
             .map(|r| {
                 json!({"start": hex(r.start), "end": hex(r.end), "size": r.end - r.start,
-                       "perms": perms(r), "name": r.name})
+                       "perms": r.perms(), "name": r.name})
             })
             .collect();
         print_json(&json!(rows));
@@ -71,16 +80,17 @@ pub fn maps(ctx: &Ctx, target: &Target) -> anyhow::Result<()> {
             "{:#014x}-{:#014x} {} {size:>10} {}",
             r.start,
             r.end,
-            perms(r),
+            r.perms(),
             r.name
         );
     }
     Ok(())
 }
 
-pub fn modules(ctx: &Ctx, target: &Target) -> anyhow::Result<()> {
-    let mods = ctx.open(target)?.modules()?;
-    if ctx.json {
+/// Lists the loaded modules.
+pub(crate) fn modules(ctx: &Ctx, a: &TargetArgs) -> anyhow::Result<()> {
+    let mods = ctx.open(&a.target)?.modules()?;
+    if ctx.json() {
         let rows: Vec<Json> = mods
             .iter()
             .map(|m| {
@@ -98,10 +108,11 @@ pub fn modules(ctx: &Ctx, target: &Target) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn ps(ctx: &Ctx, name: Option<&str>) -> anyhow::Result<()> {
+/// Lists processes, or those `a.name` matches.
+pub(crate) fn ps(ctx: &Ctx, a: &PsArgs) -> anyhow::Result<()> {
     let all = mat::processes()?;
-    let shown = all.iter().filter(|p| name.is_none_or(|n| p.is_named(n)));
-    if ctx.json {
+    let shown = (all.iter()).filter(|p| a.name.as_deref().is_none_or(|n| p.is_named(n)));
+    if ctx.json() {
         let rows: Vec<Json> = shown
             .map(|p| json!({"pid": p.pid, "name": p.name, "exe": p.exe, "cmdline": p.cmdline}))
             .collect();
@@ -114,19 +125,16 @@ pub fn ps(ctx: &Ctx, name: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn read(
-    ctx: &Ctx,
-    target: &Target,
-    addr: &Expr,
-    count: Option<usize>,
-    ty: Option<ValueType>,
-) -> anyhow::Result<()> {
-    let p = ctx.open(target)?;
-    let at = *p.resolve(addr)?.last().unwrap();
-    match ty {
+/// Hex-dumps bytes, or prints values of a type.
+pub(crate) fn read(ctx: &Ctx, a: &ReadArgs) -> anyhow::Result<()> {
+    /// Bytes dumped when no count is given.
+    const DEFAULT_LEN: usize = 64;
+    let p = ctx.open(&a.target)?;
+    let at = p.resolve(&a.addr)?.addr;
+    match a.r#type {
         Some(ty) => {
-            let vals = read_array(&p, at, ty, count.unwrap_or(1))?;
-            if ctx.json {
+            let vals = p.read_array(at, ty, a.count.unwrap_or(1))?;
+            if ctx.json() {
                 let vals: Vec<Json> = vals.iter().map(value_json).collect();
                 print_json(&json!({"address": hex(at), "type": ty.name(), "values": vals}));
             } else {
@@ -134,12 +142,12 @@ pub fn read(
             }
         }
         None => {
-            let len = count.unwrap_or(64);
+            let len = a.count.unwrap_or(DEFAULT_LEN);
             let (bytes, runs) = p.read_runs(at, len)?;
             if runs.is_empty() {
                 bail!("{at:#x}: none of the {len} bytes are readable");
             }
-            if ctx.json {
+            if ctx.json() {
                 let bytes: Vec<Json> = (bytes.iter().enumerate())
                     .map(|(i, &b)| {
                         if readable(&runs, i) {
@@ -158,11 +166,12 @@ pub fn read(
     Ok(())
 }
 
-pub fn inspect(ctx: &Ctx, target: &Target, addr: &Expr, len: usize) -> anyhow::Result<()> {
-    let p = ctx.open(target)?;
-    let at = *p.resolve(addr)?.last().unwrap();
+/// Guesses what each slot holds.
+pub(crate) fn inspect(ctx: &Ctx, a: &InspectArgs) -> anyhow::Result<()> {
+    let p = ctx.open(&a.target)?;
+    let at = p.resolve(&a.addr)?.addr;
     let mods = p.modules()?;
-    let (bytes, guesses) = p.inspect(at, len)?;
+    let (bytes, guesses) = p.inspect(at, a.len)?;
     let size = p.ptr_size();
     let rows = guesses.iter().enumerate().map(|(i, &g)| {
         let slot = &bytes[i * size..(i + 1) * size];
@@ -172,7 +181,7 @@ pub fn inspect(ctx: &Ctx, target: &Target, addr: &Expr, len: usize) -> anyhow::R
         };
         (i * size, hex.join(" "), g.describe(slot, &mods))
     });
-    if ctx.json {
+    if ctx.json() {
         let rows: Vec<Json> = rows
             .map(|(off, hex, what)| json!({"offset": off, "bytes": hex, "guess": what}))
             .collect();
@@ -185,11 +194,12 @@ pub fn inspect(ctx: &Ctx, target: &Target, addr: &Expr, len: usize) -> anyhow::R
     Ok(())
 }
 
-pub fn disasm(ctx: &Ctx, target: &Target, addr: &Expr, count: usize) -> anyhow::Result<()> {
-    let p = ctx.open(target)?;
-    let at = *p.resolve(addr)?.last().unwrap();
+/// Disassembles instructions.
+pub(crate) fn disasm(ctx: &Ctx, a: &DisasmArgs) -> anyhow::Result<()> {
+    let p = ctx.open(&a.target)?;
+    let at = p.resolve(&a.addr)?.addr;
     let mods = p.modules()?;
-    let (bytes, insns) = p.disassemble(at, count)?;
+    let (bytes, insns) = p.disassemble(at, a.count)?;
     if insns.is_empty() {
         bail!("{at:#x}: no instruction decodes here");
     }
@@ -203,7 +213,7 @@ pub fn disasm(ctx: &Ctx, target: &Target, addr: &Expr, count: usize) -> anyhow::
             .map(|t| module_label(&mods, t).unwrap_or_else(|| hex(t)));
         (i, code.join(" "), label)
     });
-    if ctx.json {
+    if ctx.json() {
         let rows: Vec<Json> = rows
             .map(|(i, bytes, label)| {
                 json!({"address": hex(i.addr), "bytes": bytes, "text": i.text,
@@ -220,19 +230,15 @@ pub fn disasm(ctx: &Ctx, target: &Target, addr: &Expr, count: usize) -> anyhow::
     Ok(())
 }
 
-pub fn write(
-    ctx: &Ctx,
-    target: &Target,
-    addr: &Expr,
-    value: &str,
-    ty: ValueType,
-) -> anyhow::Result<()> {
-    let p = ctx.open(target)?;
-    let at = *p.resolve(addr)?.last().unwrap();
-    let new = ty.parse(value)?;
-    let old = read_array(&p, at, ty, 1)?[0];
+/// Writes one value, the only command that changes a target.
+pub(crate) fn write(ctx: &Ctx, a: &WriteArgs) -> anyhow::Result<()> {
+    let ty = a.r#type;
+    let p = ctx.open(&a.target)?;
+    let at = p.resolve(&a.addr)?.addr;
+    let new = ty.parse(&a.value)?;
+    let old = p.read_value(at, ty)?;
     p.write_bytes(at, &new.to_bytes())?;
-    if ctx.json {
+    if ctx.json() {
         print_json(&json!({"address": hex(at), "old": value_json(&old), "new": value_json(&new)}));
     } else {
         println!("{at:#014x} {old} -> {new}");
@@ -240,9 +246,11 @@ pub fn write(
     Ok(())
 }
 
-pub fn dump(ctx: &Ctx, target: &Target, out: &Path) -> anyhow::Result<()> {
+/// Dumps every readable region.
+pub(crate) fn dump(ctx: &Ctx, a: &DumpArgs) -> anyhow::Result<()> {
+    let out = &a.out;
     let mut file = File::create(out).with_context(|| format!("creating {}", out.display()))?;
-    let p = ctx.open(target)?;
+    let p = ctx.open(&a.target)?;
     let total = with_progress(|progress| {
         let opts = ScanOptions {
             scope: Scope::All,
@@ -255,39 +263,29 @@ pub fn dump(ctx: &Ctx, target: &Target, out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn offset(file: &Path, offset: usize) -> anyhow::Result<()> {
+/// Converts a dump file offset to an address.
+pub(crate) fn offset(a: &OffsetArgs) -> anyhow::Result<()> {
+    let file = &a.file;
     let mut f = File::open(file).with_context(|| format!("opening {}", file.display()))?;
-    println!("{:#x}", mat::offset_to_addr(&mut f, offset as u64)?);
+    println!("{:#x}", mat::offset_to_addr(&mut f, a.offset as u64)?);
     Ok(())
 }
 
-pub fn scan(
-    ctx: &Ctx,
-    target: &Target,
-    cond: &ScanCond,
-    args: &ScanArgs,
-    ty: ValueType,
-    path: &Path,
-) -> anyhow::Result<()> {
-    let p = ctx.open(target)?;
+/// Starts a session.
+pub(crate) fn scan(ctx: &Ctx, a: &ScanCmd) -> anyhow::Result<()> {
+    let (ty, path) = (a.r#type, a.cands.as_path());
+    let p = ctx.open(&a.target)?;
     let mut s = Session {
         pid: p.pid(),
         start: p.start_time(),
         ty,
-        align: args.align,
+        align: a.args.align,
         snapshot: None,
         cands: Vec::new(),
     };
-    let cond = match cond {
-        ScanCond::Eq { value } => Some(eq_cond(ty, value, args.tolerance)?),
-        ScanCond::Range { min, max } => Some(Cond::Range {
-            min: ty.parse(min)?,
-            max: ty.parse(max)?,
-        }),
-        ScanCond::Unknown => None,
-    };
+    let cond = a.cond.to_cond(ty, a.args.tolerance)?;
     with_progress(|progress| -> anyhow::Result<()> {
-        let mut opts = args.options();
+        let mut opts = a.args.options();
         opts.progress = Some(progress);
         match cond {
             Some(cond) => s.cands = p.scan(ty, &cond, &opts)?,
@@ -303,19 +301,16 @@ pub fn scan(
     })?;
     push_history(path)?;
     s.save(path)?;
-    report(&s, path, ctx.json)
+    report(&s, path, ctx.format)
 }
 
-pub fn filter(
-    ctx: &Ctx,
-    cond: &FilterCond,
-    tolerance: Option<f64>,
-    path: &Path,
-) -> anyhow::Result<()> {
+/// Narrows the session.
+pub(crate) fn filter(ctx: &Ctx, a: &FilterCmd) -> anyhow::Result<()> {
+    let path = a.cands.as_path();
     let mut s = Session::load(path)?;
     let p = ctx.open_pid(s.pid)?;
-    s.check_same_run(p.start_time())?;
-    let cond = cond.to_cond(s.ty, tolerance)?;
+    s.check_same_run(&p)?;
+    let cond = a.cond.to_cond(s.ty, a.tolerance)?;
     match s.snapshot.take() {
         None => s.cands = p.filter(s.ty, &s.cands, &cond)?,
         Some(snap) => {
@@ -333,8 +328,8 @@ pub fn filter(
                 p.filter_snapshot(s.ty, &opts, &cond, &mut input, &mut out)
             })?;
             drop(out);
-            // the history still uses the old snapshot
-            if kept <= LIST_LIMIT {
+            // The history still uses the old snapshot, so it stays.
+            if kept <= SNAPSHOT_LIST_MAX {
                 s.cands = mat::snapshot_cands(&mut File::open(&next)?, s.ty, s.align)?;
                 s.snapshot = None;
                 std::fs::remove_file(&next)?;
@@ -347,40 +342,32 @@ pub fn filter(
     }
     push_history(path)?;
     s.save(path)?;
-    report(&s, path, ctx.json)
+    report(&s, path, ctx.format)
 }
 
-pub fn undo(ctx: &Ctx, path: &Path) -> anyhow::Result<()> {
-    session::undo(path)?;
-    report(&Session::load(path)?, path, ctx.json)
+/// Steps the session back.
+pub(crate) fn undo(ctx: &Ctx, a: &SessionArgs) -> anyhow::Result<()> {
+    session::undo(&a.cands)?;
+    report(&Session::load(&a.cands)?, &a.cands, ctx.format)
 }
 
-pub fn status(ctx: &Ctx, path: &Path) -> anyhow::Result<()> {
-    report(&Session::load(path)?, path, ctx.json)
+/// Shows the session.
+pub(crate) fn status(ctx: &Ctx, a: &SessionArgs) -> anyhow::Result<()> {
+    report(&Session::load(&a.cands)?, &a.cands, ctx.format)
 }
 
-pub fn find(
-    ctx: &Ctx,
-    target: &Target,
-    pattern: &str,
-    text: bool,
-    utf16: bool,
-    args: &ScanArgs,
-) -> anyhow::Result<()> {
-    let pattern = match (text, utf16) {
-        (true, _) => Pattern::bytes(pattern.as_bytes()),
-        (_, true) => Pattern::utf16(pattern),
-        _ => pattern.parse()?,
-    };
-    let p = ctx.open(target)?;
+/// Finds a pattern.
+pub(crate) fn find(ctx: &Ctx, a: &FindArgs) -> anyhow::Result<()> {
+    let pattern = a.pattern()?;
+    let p = ctx.open(&a.target)?;
     let mods = p.modules()?;
     let hits = with_progress(|progress| {
-        let mut opts = args.options();
+        let mut opts = a.args.options();
         opts.progress = Some(progress);
         p.find_pattern(&pattern, &opts)
     })?;
     let label = |a| module_label(&mods, a);
-    if ctx.json {
+    if ctx.json() {
         let rows: Vec<Json> = hits
             .iter()
             .map(|&a| json!({"address": hex(a), "module": label(a)}))
@@ -395,16 +382,12 @@ pub fn find(
     Ok(())
 }
 
-pub fn sig(
-    ctx: &Ctx,
-    target: &Target,
-    module: &str,
-    pattern: &Pattern,
-    how: Resolve,
-) -> anyhow::Result<()> {
-    let p = ctx.open(target)?;
+/// Finds a code signature.
+pub(crate) fn sig(ctx: &Ctx, a: &SigArgs) -> anyhow::Result<()> {
+    let how = a.resolve();
+    let p = ctx.open(&a.target)?;
     let mods = p.modules()?;
-    let hits = p.find_signature(module, pattern)?;
+    let hits = p.find_signature(&a.module, &a.pattern)?;
     let mut rows = Vec::new();
     for &addr in &hits {
         let to = match how {
@@ -413,7 +396,7 @@ pub fn sig(
         };
         rows.push((addr, to));
     }
-    if ctx.json {
+    if ctx.json() {
         let rows: Vec<Json> = rows
             .iter()
             .map(|&(a, t)| {
@@ -435,22 +418,18 @@ pub fn sig(
         }
     }
     if hits.len() != 1 {
-        tracing::warn!("{} matches; a signature should match once", hits.len());
+        tracing::warn!("{} matches, but a signature should match once", hits.len());
     }
     Ok(())
 }
 
 /// Prints verified signatures with the `mat sig` command that finds the address again.
-pub fn makesig(
-    ctx: &Ctx,
-    target: &Target,
-    addr: &Expr,
-    module: Option<&str>,
-) -> anyhow::Result<()> {
+pub(crate) fn makesig(ctx: &Ctx, a: &MakesigArgs) -> anyhow::Result<()> {
+    let target = &a.target;
     let p = ctx.open(target)?;
-    let at = *p.resolve(addr)?.last().unwrap();
+    let at = p.resolve(&a.addr)?.addr;
     let mods = p.modules()?;
-    let md = match module {
+    let md = match a.module.as_deref() {
         Some(name) => mat::find_module(&mods, name)?,
         None => mat::module_offset(&mods, at)
             .map(|(md, _)| md)
@@ -467,7 +446,7 @@ pub fn makesig(
         let command = format!("mat sig {target} {name} \"{}\"{flag}", s.pattern);
         (s, command)
     });
-    if ctx.json {
+    if ctx.json() {
         let rows: Vec<Json> = rows
             .map(|(s, command)| {
                 json!({"anchor": hex(s.anchor), "anchor_module": module_label(&mods, s.anchor),
@@ -484,16 +463,12 @@ pub fn makesig(
     Ok(())
 }
 
-/// Prints the values at every address when any changes. Unresolvable pointers are reported and retried.
-pub fn watch(
-    ctx: &Ctx,
-    target: &Target,
-    exprs: &[Expr],
-    ty: ValueType,
-    count: usize,
-    interval_ms: u64,
-) -> anyhow::Result<()> {
-    let p = ctx.open(target)?;
+/// Prints the values at every address when any changes.
+///
+/// Unresolvable pointers are reported and retried.
+pub(crate) fn watch(ctx: &Ctx, a: &WatchArgs) -> anyhow::Result<()> {
+    let (exprs, ty, count) = (&a.addr, a.r#type, a.count);
+    let p = ctx.open(&a.target)?;
     let mut mods = Vec::new();
     let mut last = Vec::new();
     loop {
@@ -501,17 +476,14 @@ pub fn watch(
         for e in exprs {
             let read = p
                 .resolve_cached(&mut mods, e)
-                .map_err(anyhow::Error::from)
-                .and_then(|path| read_array(&p, *path.last().unwrap(), ty, count));
+                .and_then(|r| p.read_array(r.addr, ty, count));
             cells.push(match read {
                 Ok(vals) => Ok(vals),
-                Err(err) => match err.downcast_ref::<mat::Error>() {
-                    Some(m) if m.is_fatal() => return Err(err),
-                    _ => Err(err.to_string()),
-                },
+                Err(err) if err.is_fatal() => return Err(err.into()),
+                Err(err) => Err(err.to_string()),
             });
         }
-        // compare text so NaN doesn't count as a change
+        // Comparing text means NaN doesn't count as a change.
         let text: Vec<String> = (cells.iter())
             .map(|c| match c {
                 Ok(vals) => joined(vals),
@@ -519,7 +491,7 @@ pub fn watch(
             })
             .collect();
         if text != last {
-            if ctx.json {
+            if ctx.json() {
                 let rows: Vec<Json> = (exprs.iter().zip(&cells))
                     .map(|(e, c)| match c {
                         Ok(vals) => json!({"address": e.to_string(),
@@ -533,38 +505,29 @@ pub fn watch(
             }
             last = text;
         }
-        std::thread::sleep(std::time::Duration::from_millis(interval_ms));
+        std::thread::sleep(a.interval);
     }
 }
 
-pub fn refs(
-    ctx: &Ctx,
-    target: &Target,
-    addr: &Expr,
-    max_offset: usize,
-    all_regions: bool,
-) -> anyhow::Result<()> {
-    let p = ctx.open(target)?;
-    let addr = *p.resolve(addr)?.last().unwrap();
+/// Finds pointers into a range.
+pub(crate) fn refs(ctx: &Ctx, a: &RefsArgs) -> anyhow::Result<()> {
+    let p = ctx.open(&a.target)?;
+    let addr = p.resolve(&a.addr)?.addr;
     let mods = p.modules()?;
     let found = with_progress(|progress| {
         let opts = ScanOptions {
-            scope: if all_regions {
-                Scope::All
-            } else {
-                Scope::Writable
-            },
+            scope: a.regions.scope(),
             progress: Some(progress),
             ..Default::default()
         };
-        p.refs(addr, max_offset, &opts)
+        p.refs(addr, a.max_offset, &opts)
     })?;
     let mut hits: Vec<_> = found
         .into_iter()
         .map(|(loc, ptr)| (module_label(&mods, loc), loc, ptr))
         .collect();
     hits.sort_by_key(|(m, loc, _)| (m.is_none(), *loc));
-    if ctx.json {
+    if ctx.json() {
         let rows: Vec<Json> = hits
             .iter()
             .map(|(m, loc, ptr)| {
@@ -584,54 +547,20 @@ pub fn refs(
     Ok(())
 }
 
-pub struct PtrscanArgs<'a> {
-    pub depth: usize,
-    pub max_offset: usize,
-    pub limit: usize,
-    pub all_regions: bool,
-    pub out: &'a Path,
-    pub verify: bool,
-}
-
-pub fn ptrscan(ctx: &Ctx, target: &Target, addr: &Expr, a: &PtrscanArgs) -> anyhow::Result<()> {
-    let p = ctx.open(target)?;
-    let addr = *p.resolve(addr)?.last().unwrap();
-    let out = a.out;
+/// Finds pointer chains to an address, or re-checks saved ones.
+pub(crate) fn ptrscan(ctx: &Ctx, a: &PtrscanArgs) -> anyhow::Result<()> {
+    let p = ctx.open(&a.target)?;
+    let addr = p.resolve(&a.addr)?.addr;
+    let out = a.out.as_path();
     let paths = if a.verify {
-        let mods = p.modules()?;
-        let text =
-            std::fs::read_to_string(out).with_context(|| format!("reading {}", out.display()))?;
-        let saved = text
-            .lines()
-            .map(Expr::parse)
-            .collect::<Result<Vec<_>, _>>()?;
-        let before = saved.len();
-        let kept: Vec<Expr> = saved
-            .into_iter()
-            .filter(|e| {
-                p.resolve_with(&mods, e)
-                    .is_ok_and(|path| path.last() == Some(&addr))
-            })
-            .collect();
-        if kept.is_empty() {
-            bail!(
-                "none of the {before} chains lead to {addr:#x}, {} left unchanged",
-                out.display()
-            );
-        }
-        tracing::info!("{} of {before} chains still lead to {addr:#x}", kept.len());
-        kept
+        verify_chains(&p, addr, out)?
     } else {
         let paths = with_progress(|progress| {
             let opts = PtrScanOptions {
                 depth: a.depth,
                 max_offset: a.max_offset,
                 limit: a.limit,
-                scope: if a.all_regions {
-                    Scope::All
-                } else {
-                    Scope::Writable
-                },
+                scope: a.regions.scope(),
                 progress: Some(progress),
             };
             p.pointer_scan(addr, &opts)
@@ -639,15 +568,41 @@ pub fn ptrscan(ctx: &Ctx, target: &Target, addr: &Expr, a: &PtrscanArgs) -> anyh
         tracing::info!("{} chains to {addr:#x}", paths.len());
         paths
     };
+    save_chains(ctx, &paths, out)
+}
+
+/// Returns the chains saved in `out` that still lead to `addr`.
+fn verify_chains(p: &Process, addr: usize, out: &Path) -> anyhow::Result<Vec<Expr>> {
+    let mods = p.modules()?;
+    let text =
+        std::fs::read_to_string(out).with_context(|| format!("reading {}", out.display()))?;
+    let saved = text
+        .lines()
+        .map(Expr::parse)
+        .collect::<Result<Vec<_>, _>>()?;
+    let before = saved.len();
+    let kept: Vec<Expr> = saved
+        .into_iter()
+        .filter(|e| p.resolve_with(&mods, e).is_ok_and(|r| r.addr == addr))
+        .collect();
+    if kept.is_empty() {
+        bail!(
+            "none of the {before} chains lead to {addr:#x}, {} left unchanged",
+            out.display()
+        );
+    }
+    tracing::info!("{} of {before} chains still lead to {addr:#x}", kept.len());
+    Ok(kept)
+}
+
+/// Saves `paths` to `out`, one per line, and prints the first ones.
+fn save_chains(ctx: &Ctx, paths: &[Expr], out: &Path) -> anyhow::Result<()> {
     let lines: Vec<String> = paths.iter().map(Expr::to_string).collect();
     let tmp = with_suffix(out, ".tmp");
-    std::fs::write(
-        &tmp,
-        lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
-    )
-    .with_context(|| format!("writing {}", tmp.display()))?;
+    let text: String = lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, out).with_context(|| format!("replacing {}", out.display()))?;
-    if ctx.json {
+    if ctx.json() {
         print_json(
             &json!({"count": lines.len(), "file": out, "chains": &lines[..lines.len().min(SHOW)]}),
         );
@@ -660,18 +615,14 @@ pub fn ptrscan(ctx: &Ctx, target: &Target, addr: &Expr, a: &PtrscanArgs) -> anyh
     Ok(())
 }
 
-pub fn resolve(
-    ctx: &Ctx,
-    target: &Target,
-    addr: &Expr,
-    count: usize,
-    ty: ValueType,
-) -> anyhow::Result<()> {
-    let p = ctx.open(target)?;
-    let path = p.resolve(addr)?;
-    let at = *path.last().unwrap();
-    let vals = read_array(&p, at, ty, count)?;
-    if ctx.json {
+/// Prints the pointers an expression follows and the values at its result.
+pub(crate) fn resolve(ctx: &Ctx, a: &ResolveArgs) -> anyhow::Result<()> {
+    let p = ctx.open(&a.target)?;
+    let resolved = p.resolve(&a.addr)?;
+    let at = resolved.addr;
+    let path: Vec<usize> = resolved.reads.into_iter().chain([at]).collect();
+    let vals = p.read_array(at, a.r#type, a.count)?;
+    if ctx.json() {
         let vals: Vec<Json> = vals.iter().map(value_json).collect();
         let path: Vec<String> = path.iter().map(|&a| hex(a)).collect();
         print_json(&json!({"path": path, "address": hex(at), "values": vals}));
@@ -684,6 +635,7 @@ pub fn resolve(
     Ok(())
 }
 
-pub fn completions(shell: clap_complete::Shell) {
-    clap_complete::generate(shell, &mut Cli::command(), "mat", &mut std::io::stdout());
+/// Prints a shell completion script.
+pub(crate) fn completions(a: &CompletionsArgs) {
+    clap_complete::generate(a.shell, &mut Cli::command(), "mat", &mut std::io::stdout());
 }

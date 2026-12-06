@@ -3,7 +3,7 @@ name = "mat_cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 # keep the binary named `mat` so existing commands and setcap'd installs keep working
 [[bin]]
@@ -19,3 +19,6 @@ mat = { workspace = true, features = ["disasm"] }
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

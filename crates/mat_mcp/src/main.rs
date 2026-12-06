@@ -1,4 +1,8 @@
-//! `mat-mcp`: an MCP server over stdio for the `mat` library. It never writes to a target (see AGENTS.md).
+//! An MCP server over stdio for the `mat` library.
+//!
+//! It never writes to a target, as AGENTS.md requires.
+
+#![forbid(unsafe_code)]
 
 mod rpc;
 mod search;
@@ -7,7 +11,7 @@ mod tests;
 mod tools;
 
 fn main() -> anyhow::Result<()> {
-    // stdout carries only MCP messages, so logs go to stderr
+    // Stdout carries only MCP messages, so logs go to stderr.
     tracing_subscriber::fmt()
         .compact()
         .without_time()

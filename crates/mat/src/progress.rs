@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::error::{Error, Result};
 
-/// Bytes done out of a total, plus a cancel flag. Share it through an `Arc` and poll it from any thread.
+/// Counts bytes done out of a total, plus a cancel flag.
+///
+/// Share it through an `Arc` and poll it from any thread.
 #[derive(Debug, Default)]
 pub struct Progress {
     done: AtomicU64,
@@ -13,11 +15,12 @@ pub struct Progress {
 }
 
 impl Progress {
+    /// Returns the bytes done so far.
     pub fn done(&self) -> u64 {
         self.done.load(Ordering::Relaxed)
     }
 
-    /// Zero until the operation has measured its work.
+    /// Returns the bytes to do, which is zero until the operation has measured its work.
     pub fn total(&self) -> u64 {
         self.total.load(Ordering::Relaxed)
     }
@@ -27,10 +30,12 @@ impl Progress {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 
+    /// Returns whether [`Progress::cancel`] was called.
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }
 
+    /// Resets the count for an operation of `total` bytes.
     pub(crate) fn start(&self, total: u64) {
         self.done.store(0, Ordering::Relaxed);
         self.total.store(total, Ordering::Relaxed);
@@ -51,19 +56,19 @@ impl Progress {
     }
 }
 
-/// [`Progress::add`] for an optional progress.
+/// Calls [`Progress::add`] on an optional progress.
 pub(crate) fn tick(p: Option<&Progress>, n: usize) -> Result<()> {
     p.map_or(Ok(()), |p| p.add(n as u64))
 }
 
-/// [`Progress::finish`] for an optional progress.
+/// Calls [`Progress::finish`] on an optional progress.
 pub(crate) fn finish(p: Option<&Progress>) {
     if let Some(p) = p {
         p.finish();
     }
 }
 
-/// [`Progress::start`] for an optional progress.
+/// Calls [`Progress::start`] on an optional progress.
 pub(crate) fn start(p: Option<&Progress>, total: usize) {
     if let Some(p) = p {
         p.start(total as u64);

@@ -5,48 +5,61 @@ The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../
 ## Scope
 
 All memory reading, writing, scanning, filtering, module and pointer-chain logic lives here, as plain functions on plain values.
-No clap, no file formats other than the dump, no printing; log with `tracing`.
+It has no clap, no file formats other than the dump and no printing, and it logs with `tracing`.
 Everything goes through a `Process` value (`Process::open(pid)` or `Process::find(name)`), which holds only plain values (pid, pointer width, start time) and no OS handle between calls.
-The platform calls live in `src/linux.rs` and `src/windows.rs`, which provide the same few functions (`regions`, `regions_in`, `read`, `read_batch`, `write`, `fatal`, `start_time`, `exe_name`, `processes`); everything else is shared: `lib.rs` (`Process`, regions, modules), `expr.rs` (address expressions), `value.rs` (value types and conditions), `scan.rs`, `pattern.rs`, `snapshot.rs` (unknown-value scans), `ptrscan.rs`, `dump.rs`, `progress.rs`, `procs.rs` (process list and `find`), `inspect.rs` (slot guesses), `disasm.rs` (x86 decoding), `signature.rs` (signature generation), `image.rs` (ELF/PE headers) and `error.rs`.
-Writing happens only in `Process::write_bytes` and `Process::write`, which goes through `write_bytes`; it checks `/proc/<pid>/maps` (or `VirtualQueryEx` on Windows) so that the whole range is already mapped writable before calling `process_vm_writev` (or `WriteProcessMemory`).
+The platform calls live in `src/linux.rs` and `src/windows.rs`, which provide the same few functions (`regions`, `regions_in`, `read`, `read_batch`, `write`, `fatal`, `start_time`, `exe_name`, `processes`).
+Everything else is shared: `lib.rs` (`Process`, regions, modules), `expr.rs` (address expressions), `value.rs` (value types and conditions), `scan.rs`, `pattern.rs`, `snapshot.rs` (unknown-value scans), `ptrscan.rs`, `dump.rs`, `progress.rs`, `procs.rs` (process list and `find`), `inspect.rs` (slot guesses), `disasm.rs` (x86 decoding), `signature.rs` (signature generation), `image.rs` (ELF/PE headers) and `error.rs`.
+Writing happens only in `Process::write_bytes` and `Process::write`, which goes through `write_bytes`.
+`write_bytes` checks `/proc/<pid>/maps` (or `VirtualQueryEx` on Windows) so that the whole range is already mapped writable before calling `process_vm_writev` (or `WriteProcessMemory`).
 On Windows that check is what keeps `WriteProcessMemory` from changing page protections itself.
 
 ## Typed reads and writes
 
 `Process::read::<T>` and `Process::write` handle any `bytemuck` plain-data type: integers, floats, arrays of them, and `#[repr(C)]` structs with `#[derive(Pod, Zeroable)]`.
-The derive rejects padding and fields that are not valid for every byte pattern, which is what makes reading arbitrary target bytes into `T` sound; do not bypass it with `unsafe impl Pod`.
+The derive rejects padding and fields that are not valid for every byte pattern, which is what makes reading arbitrary target bytes into `T` sound.
+Do not bypass it with `unsafe impl Pod`.
 `mat` re-exports `bytemuck`, so users can derive with `#[bytemuck(crate = "mat::bytemuck")]` instead of adding their own dependency.
 Reads need not be aligned and fail unless all `size_of::<T>()` bytes are readable.
+`Process::read_value` and `Process::read_array` read values of a `ValueType` and fail unless every byte is readable.
 `Process::read_values` reads one value at each of many addresses (one syscall per 1024 on Linux) and gives `None` where an address is unreadable, so a table of addresses refreshes cheaply.
 `filter` is built on it and borrows its candidates.
 `Process::read_runs` reads a range around unreadable pages and returns the readable runs with it, for views that show holes.
 
 ## Errors
 
-The library returns `mat::Error`; the CLI wraps it in `anyhow`.
+Parsers return `mat::ParseError`, and everything else returns `mat::Error`, which wraps a `ParseError` in `Error::Parse`.
+The CLI and the MCP server wrap both in `anyhow`.
 `Error::Denied` and `Error::Gone` (`EPERM`/`ESRCH` on Linux, `ERROR_ACCESS_DENIED`/`ERROR_INVALID_PARAMETER` on Windows) are fatal (`Error::is_fatal`): `dump`, `scan`, `refs` and `filter` return them instead of a partial result.
-`Error::Unreadable` means one region or address is unreadable; that region is skipped (`dump` logs a warning) and that candidate is dropped.
+`Error::Unreadable` means one region or address is unreadable.
+That region is skipped, with a warning from `dump`, and that candidate is dropped.
 An error from writing the dump file aborts the dump.
 `Error::Cancelled` means a `Progress` was cancelled, and `Error::TooMany` means a scan, pattern search or `refs` found more than `ScanOptions::limit` hits.
 
 ## Scanning
 
-`scan` and `filter` work on typed values (`ValueType`: `i8`–`i64`, `u8`–`u64`, `f32`, `f64`, native byte order) and `Cond`s; `Eq`, `Range`, `Ne`, `Gt` and `Lt` compare with a given value and can start a scan, the others compare with the previous value.
+`scan` and `filter` work on typed values (`ValueType`: `i8`–`i64`, `u8`–`u64`, `f32`, `f64`, native byte order) and `Cond`s.
+`Eq`, `Range`, `Ne`, `Gt` and `Lt` compare with a given value and can start a scan, and the others compare with the previous value.
 `ScanOptions` picks the `Scope` (writable regions by default, all readable regions, or one module's image) and the alignment (the value's size by default).
-Scans and pattern searches run one region per thread and return hits in address order; reads overlap by the value or pattern length, so nothing straddling a 1 MiB read is missed.
+Scans and pattern searches run one region per thread and return hits in address order.
+Reads overlap by the value or pattern length, so nothing straddling a 1 MiB read is missed.
 An unknown-value scan starts with `Process::dump` over the scan's scope and narrows with `filter_snapshot`, which writes only the runs of slots that still match, so millions of candidates stay compact.
-`find_pattern` and `find_signature` take a `Pattern` (hex bytes with `??` wildcards, exact bytes, or UTF-16 text); `rip_target` follows an x86-64 RIP-relative operand.
+`find_pattern` and `find_signature` take a `Pattern` (hex bytes with `??` wildcards, exact bytes, or UTF-16 text).
+`rip_target` follows an x86-64 RIP-relative operand.
+`parse_number` parses the decimal or `0x` hex numbers that expressions and front ends take.
 
 ## Progress and limits
 
 `ScanOptions::progress` and `PtrScanOptions::progress` take an `Arc<Progress>`: long operations count the bytes they read per 1 MiB chunk and stop with `Error::Cancelled` at the next chunk once `Progress::cancel` is called, from any thread.
 A cancelled `pointer_scan` returns the chains found so far instead.
+Callers that list snapshot candidates one by one do so once at most `SNAPSHOT_LIST_MAX` are left.
 `ScanOptions::limit` (10 000 000 by default) caps the hits of `scan`, `find_pattern` and `refs`, so a broad first scan fails instead of running out of memory.
 
 ## Disassembly
 
-`disasm.rs` decodes x86 and x86-64 with `iced-x86`, behind the default-on `disasm` cargo feature; other host architectures get `Error::Unsupported`.
+`disasm.rs` decodes x86 and x86-64 with `iced-x86`, behind the default-on `disasm` cargo feature.
+Other host architectures get `Error::Unsupported`.
 Only its `decoder` and `intel` features are enabled: never enable its encoder, block encoder or `code_asm` features, because mat never assembles code (hard rule 1 forbids injecting it).
+`MAX_INSN_LEN` is the longest x86 instruction in bytes.
 `Process::disassemble` returns the bytes and one `Insn` per instruction, whose `target` is the branch target or the memory address it names, for callers to label with `module_offset`.
 
 ## Signatures
@@ -62,19 +75,24 @@ Growth stops at `int3` padding, but without function bounds a signature can stil
 ## Pointer scanning
 
 `Process::pointer_scan` searches backwards from the target with one pass over memory per level, keeping only the pointers whose value is at most `max_offset` below a frontier address, so memory use follows the search rather than the number of pointers in the target.
-A pointer stored inside a module image is a static root and ends a path; a location already reached by a shorter path is not expanded again, which keeps the search from exploding.
-Results are `Expr` chains, shortest first; resolving one again later (with `resolve_with`) is how a chain is checked after a restart.
+A pointer stored inside a module image is a static root and ends a path.
+A location already reached by a shorter path is not expanded again, which keeps the search from exploding.
+Results are `Expr` chains, shortest first.
+Resolving one again later with `resolve_with` is how a chain is checked after a restart.
+Every resolve returns a `Resolved` with the addresses it read pointers from and the final address.
 Long-running readers use `resolve_cached`, which loads the module list on first use and reloads it once when a module is missing, so a module loaded later is found.
 
 ## Modules and pointer chains
 
-Only mapped files that start with an ELF or PE header count as modules; data files such as fonts or Wine memfds do not.
+Only mapped files that start with an ELF or PE header count as modules, and data files such as fonts or Wine memfds do not.
 A module's range starts at its first mapping in `/proc/<pid>/maps` (on Windows, its first region whose `GetMappedFileNameW` name it has).
-For PE images (Windows DLLs under Wine/Proton) the end is base + `SizeOfImage` from the in-memory PE header, because Wine maps most sections as anonymous memory.
-For 64-bit ELF the end is the highest `p_vaddr + p_memsz` of its `PT_LOAD` segments, which covers `.bss`; 32-bit ELF keeps its file-backed span.
+For PE images, such as Windows DLLs under Wine, the end is base + `SizeOfImage` from the in-memory PE header, because Wine maps most sections as anonymous memory.
+For 64-bit ELF the end is the highest `p_vaddr + p_memsz` of its `PT_LOAD` segments, which covers `.bss`.
+32-bit ELF keeps its file-backed span.
 Neighbouring anonymous mappings are never counted as part of a module, since they may be heap.
 Addresses are `Expr` values: numbers, module names, `+`/`-`, and `[x]` to read the pointer at `x`, so `[[m.dll+0x10]+0x8]+0x48` is a pointer chain (`Expr::chain` builds one from a start and offsets).
-A `+` or `-` ends a module name only when a number or `[` follows it, so names such as `libstdc++.so.6` work; names with spaces are quoted.
+A `+` or `-` ends a module name only when a number or `[` follows it, so names such as `libstdc++.so.6` work.
+Names with spaces are quoted.
 Pointers are read as wide as the target's (`Process::ptr_size`, from the main `.exe`'s PE machine type, else the ELF class of `/proc/<pid>/exe`), so 32-bit programs under Wine work.
 Arithmetic that overflows is an error.
 
@@ -88,16 +106,16 @@ start: u64 LE | len: u64 LE | len bytes of memory
 
 A region with unreadable pages in it (freed or protected after the regions were listed) is read around page by page and becomes one record per readable run.
 Regions that cannot be read at all (`[vvar]`, guard pages) are skipped and logged as warnings.
-File offsets in a hex editor are not process addresses; `offset_to_addr` converts them.
+File offsets in a hex editor are not process addresses, and `offset_to_addr` converts them.
 
 ## Permissions
 
 The kernel checks `process_vm_readv` like a ptrace attach, so with `kernel.yama.ptrace_scope=1` reading a non-child process needs root or `CAP_SYS_PTRACE`.
-That is a permission check only; it does not make ptrace use acceptable (see rule 2).
-Do not change `ptrace_scope` or grant capabilities yourself; tell the user what is needed.
-On Windows, a process of another user or a higher integrity level gives `ERROR_ACCESS_DENIED`; never enable `SeDebugPrivilege` to get around it.
+That is a permission check only, and it does not make ptrace use acceptable (see rule 2).
+Do not change `ptrace_scope` or grant capabilities yourself, but tell the user what is needed.
+On Windows, a process of another user or a higher integrity level gives `ERROR_ACCESS_DENIED`, and `SeDebugPrivilege` is never enabled to get around it.
 
 ## Tests
 
 The tests read and write the test process's own memory, which needs no extra permissions, on Linux and under Wine alike.
-They may change page protections and map memory in their own process to set up cases; never in another process.
+They may change page protections and map memory in their own process to set up cases, but never in another process.

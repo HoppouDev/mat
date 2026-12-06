@@ -6,7 +6,7 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.0"
-license-file = "LICENSE.md"
+license = "MIT"
 
 [workspace.dependencies]
 anyhow = "1.0.105"
@@ -32,3 +32,39 @@ windows-sys = {
     "Win32_System_Threading",
   ]
 }
+
+[workspace.lints.clippy]
+# Lint exceptions
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+# Performance
+assigning_clones = "warn"
+clone_on_ref_ptr = "warn"
+doc_paragraphs_missing_punctuation = "warn"
+fn_params_excessive_bools = "warn"
+format_push_string = "warn"
+# Comments
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+# Types and names
+module_name_repetitions = "warn"
+multiple_unsafe_ops_per_block = "warn"
+# Ownership and borrowing
+needless_pass_by_value = "warn"
+redundant_clone = "warn"
+# Tests
+redundant_test_prefix = "warn"
+# Code
+too_many_lines = "warn"
+trivially_copy_pass_by_ref = "warn"
+# unsafe
+undocumented_unsafe_blocks = "warn"
+# Errors and panics
+unwrap_used = "warn"
+wildcard_imports = "warn"
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "warn"

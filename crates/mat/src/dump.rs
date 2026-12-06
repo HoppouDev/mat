@@ -1,4 +1,4 @@
-//! Dump files: one `start: u64 LE | len: u64 LE | len bytes` record per readable region.
+//! Dump files, with one `start: u64 LE | len: u64 LE | len bytes` record per readable run.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -8,8 +8,31 @@ use crate::progress::{self, Progress};
 use crate::scan::{self, ScanOptions};
 use crate::{Process, Region};
 
+/// Bytes of a record header, the start address and the length.
+pub(crate) const RECORD_HEADER_LEN: u64 = 16;
+
+/// Writes a record header for `len` bytes at `start`.
+pub(crate) fn write_record_header(out: &mut impl Write, start: usize, len: usize) -> Result<()> {
+    out.write_all(&(start as u64).to_le_bytes())?;
+    out.write_all(&(len as u64).to_le_bytes())?;
+    Ok(())
+}
+
+/// Splits a record header into its start address and length.
+pub(crate) fn parse_record_header(header: [u8; RECORD_HEADER_LEN as usize]) -> (u64, u64) {
+    let [start, len] = bytemuck::cast::<_, [[u8; 8]; 2]>(header).map(u64::from_le_bytes);
+    (start, len)
+}
+
 impl Process {
-    /// Writes the readable regions in `opts.scope` to `out` and returns the bytes written. Unreadable regions are skipped. Also the snapshot for an unknown-value scan.
+    /// Writes the readable regions in `opts.scope` to `out` and returns the bytes written.
+    ///
+    /// Unreadable regions are skipped.
+    /// The dump also serves as the snapshot for an unknown-value scan.
+    ///
+    /// # Errors
+    ///
+    /// Returns a fatal error when the process is out of reach, [`Error::Cancelled`], or [`Error::Io`] when writing `out` fails.
     pub fn dump(&self, opts: &ScanOptions, out: &mut File) -> Result<usize> {
         self.dump_regions(&self.scope_regions(&opts.scope)?, out, opts.progress())
     }
@@ -23,14 +46,14 @@ impl Process {
         progress::start(progress, scan::region_bytes(regions));
         let mut total = 0;
         for r in regions {
-            // one record per readable run, so a hole in the region starts a new record
-            let mut rec: Option<(u64, usize, usize)> = None; // (header position, start, end)
+            // The open record's header position, start and end, so a hole starts a new record.
+            let mut rec: Option<(u64, usize, usize)> = None;
             let read = scan::read_region(self, r.start, r.end, progress, |addr, buf| {
                 if rec.is_none_or(|(_, _, end)| end != addr) {
                     finish(out, rec.take())?;
                     rec = Some((out.stream_position()?, addr, addr));
-                    out.write_all(&(addr as u64).to_le_bytes())?;
-                    out.write_all(&0u64.to_le_bytes())?; // len, patched by finish
+                    // The length is patched by `finish`.
+                    write_record_header(out, addr, 0)?;
                 }
                 out.write_all(buf)?;
                 if let Some(rec) = &mut rec {
@@ -53,7 +76,7 @@ impl Process {
                     total += n;
                 }
                 Err(e @ Error::Unreadable { .. }) => {
-                    // e.g. [vvar] and guard pages
+                    // Regions such as [vvar] and guard pages.
                     tracing::warn!("{:#x}-{:#x} {}: {e}", r.start, r.end, r.name);
                 }
                 Err(e) => return Err(e),
@@ -67,6 +90,7 @@ impl Process {
 /// Patches the length of the record `rec` once all its bytes are written.
 fn finish(out: &mut File, rec: Option<(u64, usize, usize)>) -> Result<()> {
     if let Some((header, start, end)) = rec {
+        // The length follows the 8-byte start address.
         out.seek(SeekFrom::Start(header + 8))?;
         out.write_all(&((end - start) as u64).to_le_bytes())?;
         out.seek(SeekFrom::End(0))?;
@@ -75,9 +99,13 @@ fn finish(out: &mut File, rec: Option<(u64, usize, usize)>) -> Result<()> {
 }
 
 /// Converts a file offset in a dump to the process address it holds.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] for an offset past the end or inside a header, and [`Error::BadDump`] for a malformed record.
 pub fn offset_to_addr(dump: &mut (impl Read + Seek), offset: u64) -> Result<u64> {
     let mut pos = 0;
-    let mut header = [0u8; 16];
+    let mut header = [0u8; RECORD_HEADER_LEN as usize];
     loop {
         dump.seek(SeekFrom::Start(pos))?;
         if let Err(e) = dump.read_exact(&mut header) {
@@ -85,9 +113,8 @@ pub fn offset_to_addr(dump: &mut (impl Read + Seek), offset: u64) -> Result<u64>
                 "offset {offset:#x} is past the end of the dump ({e})"
             )));
         }
-        let start = u64::from_le_bytes(header[..8].try_into().unwrap());
-        let len = u64::from_le_bytes(header[8..].try_into().unwrap());
-        let body = pos + 16;
+        let (start, len) = parse_record_header(header);
+        let body = pos + RECORD_HEADER_LEN;
         let next = body
             .checked_add(len)
             .ok_or_else(|| Error::BadDump("record length overflows".into()))?;

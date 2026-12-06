@@ -7,16 +7,20 @@ use std::sync::Arc;
 use crate::error::{Error, Result};
 use crate::progress::{self, Progress};
 use crate::scan::{Scope, read_region, region_bytes};
-use crate::{Expr, Process, module_offset};
+use crate::{Expr, PAGE, Process, decode_ptr, module_offset};
 
+/// Settings for [`Process::pointer_scan`].
 #[derive(Clone, Debug)]
 pub struct PtrScanOptions {
     /// Most pointers to follow.
     pub depth: usize,
     /// Largest offset after each pointer.
     pub max_offset: usize,
-    /// Where pointers may be stored. Statics live in writable `.data`/`.bss`.
+    /// Where pointers may be stored.
+    ///
+    /// Statics live in writable `.data` and `.bss`.
     pub scope: Scope,
+    /// Most chains to return.
     pub limit: usize,
     /// Counts bytes read and lets another thread cancel, which keeps the chains found so far.
     pub progress: Option<Arc<Progress>>,
@@ -24,17 +28,21 @@ pub struct PtrScanOptions {
 
 impl Default for PtrScanOptions {
     fn default() -> Self {
+        // Four levels and one page of offset find most chains while the search stays fast.
         PtrScanOptions {
             depth: 4,
-            max_offset: 0x1000,
+            max_offset: PAGE,
             scope: Scope::Writable,
+            // More chains than this are too many to verify by hand.
             limit: 10_000,
             progress: None,
         }
     }
 }
 
-/// `[addr] + off` is the parent's address. The target has no parent.
+/// A location on a path to the target.
+///
+/// `[addr] + off` is the parent's address, and the target has no parent.
 struct Node {
     addr: usize,
     off: usize,
@@ -42,7 +50,15 @@ struct Node {
 }
 
 impl Process {
-    /// Chains from module-relative statics to `target`, shortest first. Each level is one pass over memory that keeps only pointers landing near the frontier, so memory use follows the search, not the number of pointers in the target. A cancelled scan returns the chains found so far.
+    /// Returns chains from module-relative statics to `target`, shortest first.
+    ///
+    /// Each level is one pass over memory that keeps only pointers landing near the frontier.
+    /// Memory use therefore follows the search, not the number of pointers in the target.
+    /// A cancelled scan returns the chains found so far.
+    ///
+    /// # Errors
+    ///
+    /// Returns a fatal error when the process is out of reach, or [`Error::NoModule`] for a missing scope module.
     pub fn pointer_scan(&self, target: usize, opts: &PtrScanOptions) -> Result<Vec<Expr>> {
         let mut paths = Vec::new();
         match self.pointer_scan_into(target, opts, &mut paths) {
@@ -73,7 +89,7 @@ impl Process {
             if frontier.is_empty() {
                 break;
             }
-            // sorted so each pointer finds the frontier addresses it reaches by binary search
+            // Sorted so each pointer finds the frontier addresses it reaches by binary search.
             let mut keys: Vec<(usize, usize)> =
                 frontier.iter().map(|&n| (nodes[n].addr, n)).collect();
             keys.sort_unstable();
@@ -82,10 +98,7 @@ impl Process {
                 let mut hits = Vec::new();
                 read_region(self, r.start, r.end, progress, |base, buf| {
                     for (i, b) in buf.chunks_exact(size).enumerate() {
-                        let v = match size {
-                            4 => u32::from_ne_bytes(b.try_into().unwrap()) as usize,
-                            _ => u64::from_ne_bytes(b.try_into().unwrap()) as usize,
-                        };
+                        let v = decode_ptr(b);
                         let reach = v.saturating_add(opts.max_offset);
                         if v > highest || reach < lowest {
                             continue;
@@ -104,7 +117,7 @@ impl Process {
             })?;
             let mut next = Vec::new();
             for (loc, off, parent) in hits {
-                // already reached by a shorter path
+                // A shorter path already reached it.
                 if !seen.insert(loc) {
                     continue;
                 }
@@ -132,6 +145,7 @@ impl Process {
     }
 }
 
+/// Builds the chain from the static at `module+off` down the parents of node `id`.
 fn chain(nodes: &[Node], id: usize, module: String, off: usize) -> Expr {
     let mut offsets = Vec::new();
     let mut n = Some(id);
