@@ -8,21 +8,24 @@ If a task cannot be done within them, stop and say so instead of working around 
 The rules below cover Linux code and everything that is not Windows-specific.
 Code built only for Windows (`cfg(windows)`) follows the [Windows hard rules](#hard-rules-windows) instead, which are just as strict.
 
-1. **Writes only through the library, only with `process_vm_writev`, and the CLI writes only in `mat write`.**
-   The `mat` library may write to another process's memory, and only through its write methods (`Process::write_bytes` and `Process::write`, which goes through `write_bytes`), which use `process_vm_writev`.
+1. **Writes only through the library's write methods, and the CLI writes only in `mat write`.**
+   The `mat` library may write to another process's memory, and only through its write methods.
+   `Process::write_bytes` and `Process::write`, which goes through `write_bytes`, use `process_vm_writev` and write only to memory that is already mapped writable in the target.
+   `Process::patch_bytes` writes through `/proc/<pid>/mem` and may also write to read-only memory, but only in private mappings, where the kernel gives the target its own copy of each page written.
+   `patch_bytes` refuses shared mappings, because a write there could reach a file or another process.
    The target is not stopped, signalled, or attached to, and only the bytes change.
-   Writes go only to memory that is already mapped writable in the target: never change page protections, map new memory in the target, or inject code.
-   Never open `/proc/<pid>/mem` for writing.
+   Never change page protections, map new memory in the target, or inject code.
+   Never open `/proc/<pid>/mem` for writing anywhere but `patch_bytes`, which opens it write-only and closes it before returning.
    `mat_cli` writes only in its `write` subcommand, which writes one value the user named through `Process::write_bytes`.
    Do not add any other subcommand, flag, or code path in the CLI that modifies a target process, because some programs react badly to being modified.
 2. **No ptrace, no debugging.**
    `mat` never attaches to, stops, or traces a process.
    Never call `ptrace` (`PTRACE_ATTACH`, `PTRACE_SEIZE`, `PTRACE_INTERRUPT`, `PTRACE_POKE*`, or any other request), never send `SIGSTOP`/`SIGTRAP` to a target, and never add a dependency that does, such as a debugger, breakpoint, or code-injection crate.
    This also applies to your own actions: do not run `gdb`, `lldb`, `strace`, `ltrace`, `perf` or similar tools against any process.
-3. **Only `process_vm_readv`/`process_vm_writev` and `/proc` reads.**
-   Memory is read with `process_vm_readv` and written with `process_vm_writev`.
+3. **Only `process_vm_readv`/`process_vm_writev`, `/proc` reads, and `/proc/<pid>/mem` writes in `patch_bytes`.**
+   Memory is read with `process_vm_readv` and written with `process_vm_writev`, except that `patch_bytes` writes through `/proc/<pid>/mem`.
    Region info comes from `/proc/<pid>/maps` via `procfs`.
-   Do not switch to `/proc/<pid>/mem`, which goes through the same permission checks but opens a second, unguarded way to write.
+   Never read through `/proc/<pid>/mem`, and never move another read or write onto it, because it is a second way into the target that only `patch_bytes` guards.
 4. **Never commit memory dumps.**
    Dump files (`*.bin`) contain a live process's memory, which can include session tokens, credentials, and personal data.
    Do not `git add` them, upload them, or paste their contents anywhere outside this machine.
