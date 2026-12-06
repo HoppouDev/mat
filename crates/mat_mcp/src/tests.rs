@@ -299,7 +299,7 @@ fn disassembles_and_signs_own_code() {
     assert_eq!(read_code_data(), 7);
     let stat = CODE_DATA.as_ptr() as usize;
     let func = format!("{:#x}", read_code_data as *const () as usize);
-    let me = mat::Process::open(std::process::id() as i32).unwrap();
+    let me = mat::Process::open(mat::Pid::current()).unwrap();
     let label = mat::module_label(&me.modules().unwrap(), stat).unwrap();
     let mut s = Live::start();
 

@@ -14,6 +14,7 @@ mod expr;
 mod image;
 mod inspect;
 mod pattern;
+mod pid;
 mod procs;
 mod progress;
 mod ptrscan;
@@ -52,6 +53,7 @@ pub use error::{Error, ParseError, Result};
 pub use expr::{Expr, parse_number};
 pub use inspect::Guess;
 pub use pattern::Pattern;
+pub use pid::Pid;
 pub use procs::{ProcessInfo, processes};
 pub use progress::Progress;
 pub use ptrscan::PtrScanOptions;
@@ -186,7 +188,7 @@ pub struct Resolved {
 /// No OS handle stays open between calls.
 #[derive(Clone, Debug)]
 pub struct Process {
-    pid: i32,
+    pid: Pid,
     ptr_size: usize,
     start: Option<u64>,
 }
@@ -197,7 +199,7 @@ impl Process {
     /// # Errors
     ///
     /// Returns [`Error::Denied`] or [`Error::Gone`] when the process is out of reach.
-    pub fn open(pid: i32) -> Result<Self> {
+    pub fn open(pid: Pid) -> Result<Self> {
         let mut p = Process {
             pid,
             ptr_size: size_of::<usize>(),
@@ -244,7 +246,7 @@ impl Process {
     }
 
     /// Returns the process id.
-    pub fn pid(&self) -> i32 {
+    pub fn pid(&self) -> Pid {
         self.pid
     }
 

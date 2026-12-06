@@ -2,6 +2,8 @@
 
 use std::io;
 
+use crate::Pid;
+
 /// A failure to reach, read or write a target, or to use a local file.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -10,13 +12,13 @@ pub enum Error {
     #[error("no permission to access process {pid}")]
     Denied {
         /// The process id.
-        pid: i32,
+        pid: Pid,
     },
     /// The process exited.
     #[error("process {pid} does not exist or exited")]
     Gone {
         /// The process id.
-        pid: i32,
+        pid: Pid,
     },
     /// One address is unreadable.
     #[error("{addr:#x} is not readable")]
@@ -79,12 +81,12 @@ pub enum Error {
     #[error("no process named {0}")]
     NoProcess(String),
     /// Several running processes have this name.
-    #[error("{name} matches several processes: {pids:?}")]
+    #[error("{name} matches several processes: {}", list(pids))]
     AmbiguousProcess {
         /// The name asked for.
         name: String,
         /// The processes that have it.
-        pids: Vec<i32>,
+        pids: Vec<Pid>,
     },
     /// Text that does not parse.
     #[error(transparent)]
@@ -129,7 +131,7 @@ impl Error {
     }
 
     /// Maps an OS error that is not tied to an address, such as from listing regions.
-    pub(crate) fn from_os_process(pid: i32, e: io::Error) -> Self {
+    pub(crate) fn from_os_process(pid: Pid, e: io::Error) -> Self {
         match crate::sys::fatal(&e) {
             Some(Fatal::Denied) => Error::Denied { pid },
             Some(Fatal::Gone) => Error::Gone { pid },
@@ -138,7 +140,7 @@ impl Error {
     }
 
     /// Maps an OS error from reading or writing at `addr`.
-    pub(crate) fn from_os(pid: i32, addr: usize, e: io::Error) -> Self {
+    pub(crate) fn from_os(pid: Pid, addr: usize, e: io::Error) -> Self {
         match crate::sys::fatal(&e) {
             Some(Fatal::Denied) => Error::Denied { pid },
             Some(Fatal::Gone) => Error::Gone { pid },
@@ -173,6 +175,12 @@ impl ParseError {
     pub fn reason(&self) -> &str {
         &self.reason
     }
+}
+
+/// Lists pids as `1, 2`.
+fn list(pids: &[Pid]) -> String {
+    let pids: Vec<String> = pids.iter().map(Pid::to_string).collect();
+    pids.join(", ")
 }
 
 /// The OS errors that put a whole process out of reach.

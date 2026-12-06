@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use mat::{Expr, Process, ValueType};
+use mat::{Expr, Pid, Process, ValueType};
 
 /// How often the value is written again.
 // Fast enough that the target rarely acts on its own value, slow enough to cost no CPU.
@@ -13,7 +13,7 @@ const EVERY: Duration = Duration::from_millis(50);
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let usage = "usage: freeze <pid> <address expression> <type> <value>";
-    let pid: i32 = args.next().ok_or(usage)?.parse()?;
+    let pid: Pid = args.next().ok_or(usage)?.parse()?;
     let expr: Expr = args.next().ok_or(usage)?.parse()?;
     let ty: ValueType = args.next().ok_or(usage)?.parse()?;
     let value = ty.parse(&args.next().ok_or(usage)?)?;
