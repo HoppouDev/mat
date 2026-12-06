@@ -15,15 +15,25 @@ impl Pid {
         (raw > 0).then_some(Pid(raw))
     }
 
-    /// Returns this process's pid.
+    /// Returns this process's pid, or `None` when it is too large for a `Pid`.
     ///
-    /// # Panics
+    /// Linux pids always fit, while a Windows id is a `u32` that could exceed `i32::MAX`.
+    pub fn current() -> Option<Self> {
+        i32::try_from(std::process::id()).ok().and_then(Pid::new)
+    }
+
+    /// Reads a target given as text, which is a pid when it is a number and a process name otherwise.
     ///
-    /// Panics if the OS gives a pid above `i32::MAX`, which no supported platform does.
-    pub fn current() -> Self {
-        let raw = i32::try_from(std::process::id())
-            .expect("Linux and Windows pids fit in an i32, as Linux's pid_t does");
-        Pid(raw)
+    /// # Errors
+    ///
+    /// Returns a [`ParseError`] for a number that is no valid pid, such as `0` or `-1`.
+    pub fn from_target(s: &str) -> Result<Option<Self>, ParseError> {
+        match s.parse::<Pid>() {
+            Ok(pid) => Ok(Some(pid)),
+            // A number that is no valid pid is a mistake, not a process name.
+            Err(e) if s.parse::<i128>().is_ok() => Err(e),
+            Err(_) => Ok(None),
+        }
     }
 
     /// Returns the raw id.
@@ -67,6 +77,13 @@ mod tests {
             assert!(bad.parse::<Pid>().is_err(), "{bad:?} parsed");
         }
         assert!(Pid::new(0).is_none());
-        assert_eq!(Pid::current().to_string(), std::process::id().to_string());
+        let me = Pid::current().unwrap();
+        assert_eq!(me.to_string(), std::process::id().to_string());
+        assert_eq!(Pid::from_target("4242").unwrap(), Pid::new(4242));
+        assert_eq!(Pid::from_target("app").unwrap(), None);
+        assert_eq!(Pid::from_target("7z.exe").unwrap(), None);
+        for bad in ["0", "-1", "99999999999"] {
+            assert!(Pid::from_target(bad).is_err(), "{bad:?} read as a target");
+        }
     }
 }

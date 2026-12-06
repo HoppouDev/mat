@@ -364,9 +364,9 @@ fn number(args: &Json, key: &str, default: usize) -> anyhow::Result<usize> {
 /// Opens the process the `target` argument names.
 fn open(args: &Json) -> anyhow::Result<Process> {
     let target = text(args, "target")?;
-    Ok(match target.parse::<Pid>() {
-        Ok(pid) => Process::open(pid)?,
-        Err(_) => Process::find(target)?,
+    Ok(match Pid::from_target(target)? {
+        Some(pid) => Process::open(pid)?,
+        None => Process::find(target)?,
     })
 }
 

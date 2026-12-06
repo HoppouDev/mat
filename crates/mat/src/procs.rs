@@ -50,7 +50,7 @@ pub(crate) fn find_pids(name: &str) -> Result<Vec<Pid>> {
     let me = Pid::current();
     Ok(processes()?
         .iter()
-        .filter(|p| p.pid != me && p.is_named(name))
+        .filter(|p| Some(p.pid) != me && p.is_named(name))
         .map(|p| p.pid)
         .collect())
 }

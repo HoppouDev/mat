@@ -129,7 +129,7 @@ fn file_name(path: &std::path::Path) -> String {
     base_name(&path.to_string_lossy()).to_owned()
 }
 
-/// Formats an address as `0x` hex, as labels and expressions print it.
+/// Formats an address as `0x` hex.
 pub fn hex(addr: usize) -> String {
     format!("{addr:#x}")
 }

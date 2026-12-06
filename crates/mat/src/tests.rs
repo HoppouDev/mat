@@ -9,7 +9,7 @@ use super::*;
 static MARKER: [u8; 16] = *b"mat-dump-marker!";
 
 fn me() -> Process {
-    Process::open(Pid::current()).unwrap()
+    Process::open(Pid::current().unwrap()).unwrap()
 }
 
 #[test]
@@ -974,7 +974,7 @@ fn find_by_name_skips_this_process_and_reports_misses() {
         Process::find(&exe_name()),
         Err(Error::NoProcess(_))
     ));
-    let me = Pid::current();
+    let me = Pid::current().unwrap();
     let all = processes().unwrap();
     let mine = all.iter().find(|p| p.pid == me).unwrap();
     assert_eq!(mine.exe.as_deref(), Some(exe_name().as_str()));
