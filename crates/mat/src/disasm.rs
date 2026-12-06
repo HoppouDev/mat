@@ -1,4 +1,6 @@
-//! x86 and x86-64 disassembly. Decoder only, mat never assembles code (hard rule 1).
+//! Disassembly of x86 and x86-64 code.
+//!
+//! Only the decoder is used, because mat never assembles code (hard rule 1).
 
 use iced_x86::{Decoder, DecoderOptions, Formatter, Instruction, IntelFormatter, OpKind, Register};
 
@@ -6,12 +8,14 @@ use crate::Process;
 use crate::error::{Error, Result};
 
 /// The longest x86 instruction in bytes.
-pub(crate) const MAX_INSN: usize = 15;
+pub const MAX_INSN_LEN: usize = 15;
 
 /// One decoded instruction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Insn {
+    /// The instruction's address.
     pub addr: usize,
+    /// The instruction's length in bytes.
     pub len: usize,
     /// Intel syntax.
     pub text: String,
@@ -20,7 +24,9 @@ pub struct Insn {
 }
 
 impl Process {
-    /// 32 or 64 for x86 targets. Other host architectures can't be decoded.
+    /// Returns 32 or 64 for x86 targets.
+    ///
+    /// Other host architectures can't be decoded.
     pub(crate) fn bitness(&self) -> Result<u32> {
         if !cfg!(any(target_arch = "x86_64", target_arch = "x86")) {
             return Err(Error::Unsupported("disassembly on this architecture"));
@@ -28,10 +34,16 @@ impl Process {
         Ok(self.ptr_size as u32 * 8)
     }
 
-    /// Up to `count` instructions at `addr` and their bytes. Stops at an unreadable byte or an invalid instruction.
+    /// Returns up to `count` instructions at `addr` and their bytes.
+    ///
+    /// Decoding stops at an unreadable byte or an invalid instruction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`] on a host that is not x86, or a fatal error when the process is out of reach.
     pub fn disassemble(&self, addr: usize, count: usize) -> Result<(Vec<u8>, Vec<Insn>)> {
         let bitness = self.bitness()?;
-        let (mut bytes, runs) = self.read_runs(addr, count.saturating_mul(MAX_INSN))?;
+        let (mut bytes, runs) = self.read_runs(addr, count.saturating_mul(MAX_INSN_LEN))?;
         bytes.truncate(runs.first().filter(|r| r.0 == 0).map_or(0, |r| r.1));
         let mut decoder = Decoder::with_ip(bitness, &bytes, addr as u64, DecoderOptions::NONE);
         let mut formatter = IntelFormatter::new();
@@ -56,7 +68,7 @@ impl Process {
     }
 }
 
-/// The branch target or memory address `insn` names, if any.
+/// Returns the branch target or memory address `insn` names, if any.
 pub(crate) fn target(insn: &Instruction) -> Option<usize> {
     if matches!(
         insn.op0_kind(),
@@ -70,7 +82,9 @@ pub(crate) fn target(insn: &Instruction) -> Option<usize> {
     absolute_address(insn)
 }
 
-/// The address of a memory operand with no base or index register, outside fs/gs, as 32-bit code reaches statics.
+/// Returns the address of a memory operand with no base or index register, outside fs and gs.
+///
+/// 32-bit code reaches statics this way.
 pub(crate) fn absolute_address(insn: &Instruction) -> Option<usize> {
     let memory = (0..insn.op_count()).any(|i| insn.op_kind(i) == OpKind::Memory);
     let plain = insn.memory_base() == Register::None

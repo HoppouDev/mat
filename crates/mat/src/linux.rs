@@ -1,3 +1,5 @@
+//! Linux backend, which reads `/proc` and calls `process_vm_readv` and `process_vm_writev`.
+
 use std::io::{self, IoSlice, IoSliceMut};
 use std::path::Path;
 
@@ -10,6 +12,7 @@ use procfs::process::{MMPermissions, MMapPath, Process};
 use crate::error::{Error, Fatal, Result};
 use crate::{ProcessInfo, Region};
 
+/// Maps a `procfs` error for `pid`.
 fn proc_error(pid: i32, e: ProcError) -> Error {
     match e {
         ProcError::PermissionDenied(_) => Error::Denied { pid },
@@ -19,7 +22,8 @@ fn proc_error(pid: i32, e: ProcError) -> Error {
     }
 }
 
-pub fn regions(pid: i32) -> Result<Vec<Region>> {
+/// Returns every region in `/proc/<pid>/maps`.
+pub(crate) fn regions(pid: i32) -> Result<Vec<Region>> {
     let maps = Process::new(pid)
         .and_then(|p| p.maps())
         .map_err(|e| proc_error(pid, e))?;
@@ -44,7 +48,8 @@ pub fn regions(pid: i32) -> Result<Vec<Region>> {
         .collect())
 }
 
-pub fn read(pid: i32, addr: usize, buf: &mut [u8]) -> io::Result<usize> {
+/// Reads into `buf` from `addr` and returns the bytes read.
+pub(crate) fn read(pid: i32, addr: usize, buf: &mut [u8]) -> io::Result<usize> {
     let len = buf.len();
     Ok(process_vm_readv(
         Pid::from_raw(pid),
@@ -53,8 +58,10 @@ pub fn read(pid: i32, addr: usize, buf: &mut [u8]) -> io::Result<usize> {
     )?)
 }
 
-/// Regions overlapping [start, end). The maps file is read whole either way.
-pub fn regions_in(pid: i32, start: usize, end: usize) -> Result<Vec<Region>> {
+/// Returns the regions overlapping [start, end).
+///
+/// The maps file is read whole either way.
+pub(crate) fn regions_in(pid: i32, start: usize, end: usize) -> Result<Vec<Region>> {
     let all = regions(pid)?;
     Ok(all
         .into_iter()
@@ -63,7 +70,12 @@ pub fn regions_in(pid: i32, start: usize, end: usize) -> Result<Vec<Region>> {
 }
 
 /// Reads `size` bytes at each of `addrs` in one syscall, stopping at the first unreadable one.
-pub fn read_batch(pid: i32, addrs: &[usize], size: usize, buf: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn read_batch(
+    pid: i32,
+    addrs: &[usize],
+    size: usize,
+    buf: &mut [u8],
+) -> io::Result<usize> {
     let remote: Vec<_> = addrs
         .iter()
         .map(|&base| RemoteIoVec { base, len: size })
@@ -75,7 +87,8 @@ pub fn read_batch(pid: i32, addrs: &[usize], size: usize, buf: &mut [u8]) -> io:
     )?)
 }
 
-pub fn write(pid: i32, addr: usize, data: &[u8]) -> io::Result<usize> {
+/// Writes `data` at `addr` and returns the bytes written.
+pub(crate) fn write(pid: i32, addr: usize, data: &[u8]) -> io::Result<usize> {
     Ok(process_vm_writev(
         Pid::from_raw(pid),
         &[IoSlice::new(data)],
@@ -86,6 +99,7 @@ pub fn write(pid: i32, addr: usize, data: &[u8]) -> io::Result<usize> {
     )?)
 }
 
+/// Returns whether `e` puts the whole process out of reach.
 pub(crate) fn fatal(e: &io::Error) -> Option<Fatal> {
     match e.raw_os_error().map(Errno::from_raw) {
         Some(Errno::EPERM) => Some(Fatal::Denied),
@@ -94,26 +108,27 @@ pub(crate) fn fatal(e: &io::Error) -> Option<Fatal> {
     }
 }
 
-/// Start time in clock ticks since boot.
-pub fn start_time(pid: i32) -> Option<u64> {
+/// Returns the start time in clock ticks since boot.
+pub(crate) fn start_time(pid: i32) -> Option<u64> {
     Process::new(pid)
         .and_then(|p| p.stat())
         .ok()
         .map(|s| s.starttime)
 }
 
-pub fn exe_name(pid: i32) -> Option<String> {
+/// Returns the executable's file name.
+pub(crate) fn exe_name(pid: i32) -> Option<String> {
     let exe = Process::new(pid).and_then(|p| p.exe()).ok()?;
     Some(exe.file_name()?.to_string_lossy().into_owned())
 }
 
-/// Every process in /proc with its comm, exe file name and arguments.
-pub fn processes() -> Result<Vec<ProcessInfo>> {
+/// Returns every process in `/proc` with its comm, exe file name and arguments.
+pub(crate) fn processes() -> Result<Vec<ProcessInfo>> {
     let all = procfs::process::all_processes().map_err(|e| Error::Io(io::Error::other(e)))?;
     Ok(all
         .flatten()
         .filter_map(|p| {
-            // a process that exited meanwhile has no comm left
+            // A process that exited meanwhile has no comm left.
             let comm = Path::new("/proc").join(p.pid.to_string()).join("comm");
             let name = std::fs::read_to_string(comm).ok()?.trim_end().to_owned();
             Some(ProcessInfo {

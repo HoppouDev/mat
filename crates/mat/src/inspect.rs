@@ -1,9 +1,11 @@
 //! Guesses what each pointer-sized slot of memory holds, for exploring structs.
 
 use crate::error::Result;
-use crate::{Module, Process, Region, module_label};
+use crate::{Module, Process, Region, decode_ptr, module_label};
 
-/// What a pointer-sized slot most likely holds. Callers decode the slot from the bytes [`Process::inspect`] returns.
+/// What a pointer-sized slot most likely holds.
+///
+/// Callers decode the slot from the bytes [`Process::inspect`] returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Guess {
     /// Some byte of the slot could not be read.
@@ -19,7 +21,7 @@ pub enum Guess {
 }
 
 impl Guess {
-    /// `slot` as this guess reads it, such as `-> module.dll+0x10` or `f32 1.5, 2`.
+    /// Describes `slot` as this guess reads it, such as `-> module.dll+0x10` or `f32 1.5, 2`.
     pub fn describe(self, slot: &[u8], mods: &[Module]) -> String {
         let halves = |f: fn([u8; 4]) -> String| {
             let parts: Vec<String> = slot.as_chunks::<4>().0.iter().map(|&b| f(b)).collect();
@@ -39,7 +41,11 @@ impl Guess {
 }
 
 impl Process {
-    /// The bytes at `addr` and one guess per whole pointer-sized slot in them.
+    /// Returns the bytes at `addr` and one guess per whole pointer-sized slot in them.
+    ///
+    /// # Errors
+    ///
+    /// Returns a fatal error when the process is out of reach.
     pub fn inspect(&self, addr: usize, len: usize) -> Result<(Vec<u8>, Vec<Guess>)> {
         let (bytes, runs) = self.read_runs(addr, len)?;
         let regions = self.readable_regions()?;
@@ -57,12 +63,11 @@ impl Process {
     }
 }
 
+/// Guesses what `slot` holds.
+///
 /// `regions` must be sorted by address, as the platforms list them.
 fn guess(slot: &[u8], regions: &[Region]) -> Guess {
-    let v = match slot.len() {
-        4 => u32::from_ne_bytes(slot.try_into().unwrap()) as usize,
-        _ => u64::from_ne_bytes(slot.try_into().unwrap()) as usize,
-    };
+    let v = decode_ptr(slot);
     let i = regions.partition_point(|r| r.end <= v);
     if regions.get(i).is_some_and(|r| r.start <= v) {
         return Guess::Pointer(v);
@@ -82,7 +87,7 @@ fn guess(slot: &[u8], regions: &[Region]) -> Guess {
     Guess::Ints
 }
 
-/// Printable ASCII filling at least half the slot, then only NULs.
+/// Returns whether printable ASCII fills at least half the slot, then only NULs.
 fn is_text(slot: &[u8]) -> bool {
     let n = (slot.iter())
         .take_while(|b| b.is_ascii_graphic() || **b == b' ')
@@ -90,7 +95,9 @@ fn is_text(slot: &[u8]) -> bool {
     n * 2 >= slot.len() && slot[n..].iter().all(|&b| b == 0)
 }
 
-/// Zero or a normal float of everyday size, which the bits of most integers and pointers are not.
+/// Returns whether `x` is zero or a normal float of everyday size.
+// The bits of most integers and pointers read as tiny or huge floats, while real-world quantities rarely leave this range.
 fn plausible(x: f32) -> bool {
-    x == 0.0 || (x.is_normal() && (1e-3..=1e7).contains(&x.abs()))
+    const EVERYDAY: std::ops::RangeInclusive<f32> = 1e-3..=1e7;
+    x == 0.0 || (x.is_normal() && EVERYDAY.contains(&x.abs()))
 }

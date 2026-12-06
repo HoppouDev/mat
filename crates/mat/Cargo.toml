@@ -3,7 +3,7 @@ name = "mat"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license-file.workspace = true
+license.workspace = true
 
 [features]
 default = ["disasm"]
@@ -28,3 +28,6 @@ windows-sys.workspace = true
 
 [target."cfg(windows)".dev-dependencies]
 windows-sys = { workspace = true, features = ["Win32_Security"] }  # CreateFileMappingW in tests
+
+[lints]
+workspace = true

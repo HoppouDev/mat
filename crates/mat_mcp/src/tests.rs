@@ -8,7 +8,7 @@ use serde_json::{Value as Json, json};
 use crate::rpc::{self, MODERN};
 
 /// Replies to `requests`, in order.
-pub fn run(requests: &[Json]) -> Vec<Json> {
+pub(crate) fn run(requests: &[Json]) -> Vec<Json> {
     let input: String = requests.iter().map(|r| format!("{r}\n")).collect();
     let out = rpc::serve(Cursor::new(input), Vec::new()).unwrap();
     let text = String::from_utf8(out).unwrap();
@@ -18,7 +18,7 @@ pub fn run(requests: &[Json]) -> Vec<Json> {
 }
 
 /// A 2026-07-28 request.
-pub fn req(id: u64, method: &str, mut params: Json) -> Json {
+pub(crate) fn req(id: u64, method: &str, mut params: Json) -> Json {
     params["_meta"] = json!({
         "io.modelcontextprotocol/protocolVersion": MODERN,
         "io.modelcontextprotocol/clientCapabilities": {},
@@ -27,19 +27,19 @@ pub fn req(id: u64, method: &str, mut params: Json) -> Json {
 }
 
 /// A modern tools/call.
-pub fn call(id: u64, name: &str, mut args: Json) -> Json {
+pub(crate) fn call(id: u64, name: &str, mut args: Json) -> Json {
     if args.get("target").is_none() && args.is_object() {
         args["target"] = json!(me());
     }
     req(id, "tools/call", json!({"name": name, "arguments": args}))
 }
 
-pub fn me() -> String {
+pub(crate) fn me() -> String {
     std::process::id().to_string()
 }
 
 /// The JSON a tool call returned, and whether it was an error.
-pub fn output(reply: &Json) -> (Json, bool) {
+pub(crate) fn output(reply: &Json) -> (Json, bool) {
     let result = &reply["result"];
     let text = result["content"][0]["text"].as_str().unwrap();
     let is_error = result["isError"].as_bool().unwrap();
@@ -82,7 +82,7 @@ fn speaks_both_protocol_eras() {
     }
     assert!(replies[5]["result"]["ttlMs"].as_u64().is_some());
 
-    // a 2025-11-25 client handshakes, then sends requests without _meta
+    // A 2025-11-25 client handshakes, then sends requests without `_meta`.
     let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}});
     let done = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
@@ -132,14 +132,14 @@ fn reads_own_memory_within_the_cap() {
 }
 
 /// A server fed one request at a time, so memory can change between calls.
-pub struct Live {
+pub(crate) struct Live {
     input: Option<std::io::PipeWriter>,
     output: std::io::BufReader<std::io::PipeReader>,
     server: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Live {
-    pub fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let (in_r, in_w) = std::io::pipe().unwrap();
         let (out_r, out_w) = std::io::pipe().unwrap();
         let server = std::thread::spawn(move || {
@@ -153,7 +153,7 @@ impl Live {
     }
 
     /// Sends a call and returns what the tool returned, failing on a tool error.
-    pub fn ok(&mut self, name: &str, args: Json) -> Json {
+    pub(crate) fn ok(&mut self, name: &str, args: Json) -> Json {
         use std::io::{BufRead, Write};
         writeln!(self.input.as_mut().unwrap(), "{}", call(1, name, args)).unwrap();
         let mut line = String::new();
@@ -166,7 +166,7 @@ impl Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
-        // closing stdin ends the server
+        // Closing stdin ends the server.
         self.input.take();
         self.server.take().unwrap().join().unwrap();
     }
@@ -217,7 +217,7 @@ fn scans_filter_and_undo_in_own_memory() {
     assert_eq!(s.ok("scan_undo", json!({}))["count"], up["count"]);
     assert_eq!(row(&mut s, &at).unwrap()["now"], json!(0x5ca1_ab1f));
 
-    // an unknown value goes through a snapshot file first
+    // An unknown value goes through a snapshot file first.
     let snap = s.ok("scan_start", json!({"type": "u32", "condition": "unknown"}));
     assert_eq!(snap["snapshot"], true);
     SCANNED.store(0x5ca1_ab20, Ordering::SeqCst);
@@ -277,7 +277,7 @@ fn finds_text_pointers_and_chains() {
     );
     let kept = s.ok("pointer_verify", json!({"address": field}));
     assert!(kept["total"].as_u64().unwrap() >= 1, "{kept}");
-    // a chain that leads elsewhere is dropped
+    // A chain that leads elsewhere is dropped.
     let none = s.ok(
         "pointer_verify",
         json!({"address": field, "chains": ["0x10"]}),
@@ -356,7 +356,7 @@ fn huge_numbers_fail_the_call_not_the_server() {
     assert!(output(&replies[2]).1);
     assert!(!output(&replies[3]).1, "{}", output(&replies[3]).0);
 
-    // a scan with more candidates than one page, then an offset at the very end of usize
+    // A scan with more candidates than one page, then an offset at the very end of usize.
     MANY.iter()
         .for_each(|a| a.store(0x6d61_6e79, Ordering::SeqCst));
     let mut s = Live::start();

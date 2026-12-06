@@ -16,10 +16,16 @@ fn me() -> Process {
 fn own_pointer_width_and_start_time_are_detected() {
     assert_eq!(me().ptr_size(), size_of::<usize>());
     assert!(me().with_ptr_size(3).is_err());
-    // Windows can't tell yet (rule-gated)
+    // Windows can't tell yet, because its hard rules gate the call.
     assert_eq!(me().start_time(), me().start_time());
     #[cfg(target_os = "linux")]
     assert!(me().start_time().is_some_and(|t| t > 0));
+    let p = me();
+    assert!(p.is_run_started_at(p.start_time()));
+    // Platforms without start times can't tell runs apart.
+    assert!(p.is_run_started_at(None));
+    #[cfg(target_os = "linux")]
+    assert!(!p.is_run_started_at(p.start_time().map(|t| t + 1)));
 }
 
 #[test]
@@ -46,7 +52,8 @@ fn dump_round_trips_own_memory() {
             let file_offset = (pos + 16 + want - start) as u64;
             let mut cur = std::io::Cursor::new(&data);
             assert_eq!(offset_to_addr(&mut cur, file_offset).unwrap(), want as u64);
-            assert!(offset_to_addr(&mut cur, pos as u64).is_err()); // header byte
+            // Inside a record header.
+            assert!(offset_to_addr(&mut cur, pos as u64).is_err());
             found = true;
         }
         sum += len;
@@ -54,7 +61,8 @@ fn dump_round_trips_own_memory() {
     }
     assert_eq!(pos, data.len());
     let mut cur = std::io::Cursor::new(&data);
-    assert!(offset_to_addr(&mut cur, data.len() as u64).is_err()); // past end
+    // Past the end.
+    assert!(offset_to_addr(&mut cur, data.len() as u64).is_err());
     assert_eq!(sum, total);
     assert!(found);
 }
@@ -77,8 +85,9 @@ fn scan_and_filter_track_a_changing_value() {
     let hits = p.scan(ValueType::F32, &near, &opts).unwrap();
     assert!(hits.iter().any(|&(a, _)| a == addr));
 
+    // SAFETY: The pointer comes from a live Box this test owns.
     unsafe { std::ptr::write_volatile(&mut *v, 5000.5) };
-    // unreadable candidates (first and mid-batch) are dropped
+    // Unreadable candidates (first and mid-batch) are dropped.
     let mixed = vec![
         (0x10, f(0.0)),
         (addr, f(0.0)),
@@ -92,13 +101,14 @@ fn scan_and_filter_track_a_changing_value() {
         max: f(1.0),
     };
     assert!(p.scan(ValueType::F32, &empty, &opts).is_err());
-    assert!(p.scan(ValueType::F32, &Cond::Changed, &opts).is_err()); // needs a snapshot
+    // It needs a snapshot.
+    assert!(p.scan(ValueType::F32, &Cond::Changed, &opts).is_err());
     assert!(
         p.filter(ValueType::F32, &[(addr, f(0.0))], &Cond::Eq(Value::I32(1)))
             .is_err()
     );
 
-    // conditions and types are checked even with no candidates left
+    // Conditions and types are checked even with no candidates left.
     let backwards = Cond::Range {
         min: f(5.0),
         max: f(1.0),
@@ -122,7 +132,7 @@ fn scan_and_filter_track_a_changing_value() {
 fn every_value_type_is_found_aligned_and_unaligned() {
     let p = me();
     for ty in ValueType::ALL {
-        // written once aligned and once one byte off
+        // Written once aligned and once one byte off.
         let int = (0x75 + ty.size()).to_string();
         let v = ty
             .parse(if ty.is_float() { "-1234.5" } else { &int })
@@ -147,7 +157,7 @@ fn every_value_type_is_found_aligned_and_unaligned() {
                 "{ty} unaligned hit with default alignment"
             );
         }
-        // two types cover the unaligned window overlap
+        // Two types cover the unaligned window overlap.
         if matches!(ty, ValueType::F32 | ValueType::I64) {
             assert!(found(Some(1)).contains(&(odd, v)), "{ty}");
         }
@@ -158,7 +168,7 @@ fn every_value_type_is_found_aligned_and_unaligned() {
 #[test]
 fn read_values_mark_unreadable_addresses() {
     let p = me();
-    // never mapped, unlike a freed page another test thread could map again
+    // Never mapped, unlike a freed page another test thread could map again.
     let gone = 0x10;
     let marker = MARKER.as_ptr() as usize;
     let vals = p
@@ -179,11 +189,11 @@ fn resolve_cached_loads_and_reloads_modules() {
         Box::new(Expr::Num(off)),
     );
     let mut mods = Vec::new();
-    assert_eq!(p.resolve_cached(&mut mods, &expr).unwrap(), [at]);
+    assert_eq!(p.resolve_cached(&mut mods, &expr).unwrap().addr, at);
     assert!(!mods.is_empty());
-    // a list from before the module was loaded is refreshed
+    // A list from before the module was loaded is refreshed.
     let mut stale: Vec<Module> = all.iter().filter(|m| m.path != md.path).cloned().collect();
-    assert_eq!(p.resolve_cached(&mut stale, &expr).unwrap(), [at]);
+    assert_eq!(p.resolve_cached(&mut stale, &expr).unwrap().addr, at);
     assert_eq!(stale.len(), all.len());
 }
 
@@ -252,14 +262,14 @@ fn masked(bitness: u32, code: &[u8], mods: &[Module]) -> String {
     let mut d = Decoder::with_ip(bitness, code, 0x1000, DecoderOptions::NONE);
     let insn = d.decode();
     let co = d.get_constant_offsets(&insn);
-    Pattern(signature::mask(&insn, &co, &code[..insn.len()], mods)).to_string()
+    Pattern(signature::mask(&insn, co, &code[..insn.len()], mods)).to_string()
 }
 
 #[test]
 #[cfg(feature = "disasm")]
 fn signatures_wildcard_displacements_branches_and_addresses() {
     let none: &[Module] = &[];
-    // mov rax, [rip+0x12345678] / call rel32 / jmp rel8 / mov eax, [rcx+0x48] / cmp eax, 5
+    // The instructions are mov rax, [rip+0x12345678], call rel32, jmp rel8, mov eax, [rcx+0x48] and cmp eax, 5.
     assert_eq!(
         masked(64, b"\x48\x8b\x05\x78\x56\x34\x12", none),
         "48 8B 05 ?? ?? ?? ??"
@@ -268,7 +278,7 @@ fn signatures_wildcard_displacements_branches_and_addresses() {
     assert_eq!(masked(64, b"\xeb\x05", none), "EB ??");
     assert_eq!(masked(64, b"\x8b\x41\x48", none), "8B 41 ??");
     assert_eq!(masked(64, b"\x83\xf8\x05", none), "83 F8 05");
-    // 32-bit: mov eax, [0x401000], and push 0x401000 only wildcarded when it points into a module
+    // In 32-bit code, mov eax, [0x401000] is wildcarded, and push 0x401000 only when it points into a module.
     assert_eq!(masked(32, b"\xa1\x00\x10\x40\x00", none), "A1 ?? ?? ?? ??");
     assert_eq!(masked(32, b"\x68\x00\x10\x40\x00", none), "68 00 10 40 00");
     let image = [Module {
@@ -294,11 +304,11 @@ fn signatures_find_a_static_again_through_its_code() {
     let func = read_code_target as *const () as usize;
     let inside = refs.iter().find(|r| (func..func + 0x100).contains(&r.insn));
     let r = inside.unwrap_or_else(|| panic!("no reference in read_code_target: {refs:#x?}"));
-    assert!(r.rip);
+    assert!(matches!(r.resolve, Resolve::Rip { .. }));
 
     let pattern = p.make_signature(md, r.insn, REF_SIG_LEN).unwrap();
     assert_eq!(p.find_signature(&md.name(), &pattern).unwrap(), [r.insn]);
-    assert_eq!(p.resolve_match(r.insn, r.resolve()).unwrap(), stat);
+    assert_eq!(p.resolve_match(r.insn, r.resolve).unwrap(), stat);
 
     let sigs = p.signatures(md, stat, None).unwrap();
     assert!(!sigs.is_empty() && sigs.len() <= 3);
@@ -314,7 +324,7 @@ fn signatures_find_a_static_again_through_its_code() {
         .make_signature(&elsewhere[0], func, CODE_SIG_LEN)
         .unwrap_err();
     assert!(err.to_string().contains("is not inside"), "{err}");
-    // offsets from a caller can't overflow the match address
+    // Offsets from a caller can't overflow the match address.
     let past = Resolve::Abs { field: 8 };
     assert!(matches!(
         p.resolve_match(usize::MAX, past),
@@ -361,7 +371,7 @@ fn progress_counts_cancels_and_hits_are_capped() {
         .unwrap_err();
     std::fs::remove_file(&path).unwrap();
     assert!(matches!(err, Error::Cancelled), "{err}");
-    // a cancelled pointer scan keeps what it found instead of failing
+    // A cancelled pointer scan keeps what it found instead of failing.
     let ptr = PtrScanOptions {
         progress: Some(Arc::clone(&progress)),
         ..Default::default()
@@ -385,6 +395,7 @@ fn snapshot_filters_an_unknown_value() {
         .unwrap();
     let mut prev = File::open(&paths[0]).unwrap();
     assert!(snapshot_len(&mut prev, ty, None).unwrap() > 1000);
+    // SAFETY: The pointer comes from a live Box this test owns.
     unsafe { std::ptr::write_volatile(&mut *v, 0x5eed_1239) };
     let mut out = File::create(&paths[1]).unwrap();
     let kept = p
@@ -397,6 +408,7 @@ fn snapshot_filters_an_unknown_value() {
     assert!(cands.contains(&(addr, Value::U32(0x5eed_1239))));
 
     let mut out = File::create(&paths[2]).unwrap();
+    // SAFETY: The pointer comes from a live Box this test owns.
     unsafe { std::ptr::write_volatile(&mut *v, 0x5eed_1230) };
     p.filter_snapshot(ty, &opts, &Cond::Delta(Value::U32(0)), &mut next, &mut out)
         .unwrap();
@@ -408,7 +420,8 @@ fn snapshot_filters_an_unknown_value() {
     for path in &paths {
         std::fs::remove_file(path).unwrap();
     }
-    assert!(still.iter().all(|&(a, _)| a != addr)); // Delta(0) dropped it
+    // `Delta(0)` dropped it.
+    assert!(still.iter().all(|&(a, _)| a != addr));
     let cands2 = p.filter(ty, &cands, &delta).unwrap();
     assert!(cands2.contains(&(addr, Value::U32(0x5eed_1230))));
 }
@@ -427,7 +440,7 @@ fn patterns_and_signatures_are_found_in_own_memory() {
             .contains(&(at + 15))
     );
 
-    // MARKER lives in the test binary's read-only data
+    // MARKER lives in the test binary's read-only data.
     let exe = exe_name();
     let sig = p.find_signature(&exe, &Pattern::bytes(&MARKER)).unwrap();
     assert!(sig.contains(&(MARKER.as_ptr() as usize)));
@@ -435,7 +448,7 @@ fn patterns_and_signatures_are_found_in_own_memory() {
     let empty = p.find_pattern(&Pattern::bytes(b""), &ScanOptions::default());
     assert!(matches!(empty, Err(Error::Invalid(_))));
 
-    // `lea rax, [rip + disp]` in .data, always within 2 GiB of MARKER
+    // A `lea rax, [rip + disp]` in .data is always within 2 GiB of MARKER.
     static INSN: [AtomicU8; 7] = [const { AtomicU8::new(0) }; 7];
     let base = INSN.as_ptr() as usize;
     let disp = i32::try_from(MARKER.as_ptr() as isize - (base as isize + 7)).unwrap();
@@ -448,7 +461,7 @@ fn patterns_and_signatures_are_found_in_own_memory() {
     assert_eq!(p.rip_target(base, 3, 7).unwrap(), MARKER.as_ptr() as usize);
 }
 
-// non-zero init lands in .data, zero init in .bss
+// Non-zero init lands in .data, zero init in .bss.
 pub(crate) static PTR_DATA: AtomicUsize = AtomicUsize::new(1);
 static PTR_BSS: AtomicUsize = AtomicUsize::new(0);
 
@@ -476,9 +489,13 @@ fn refs_and_expressions_find_static_pointers() {
         assert_eq!(find_module(&mods, &exe).unwrap().base, md.base);
 
         let expr = Expr::parse(&format!("[\"{exe}\"+{off:#x}]+0x20")).unwrap();
-        assert_eq!(p.resolve(&expr).unwrap(), vec![loc, field]);
+        let want = Resolved {
+            reads: vec![loc],
+            addr: field,
+        };
+        assert_eq!(p.resolve(&expr).unwrap(), want);
         let chain = Expr::chain(Expr::Num(loc), &[0x20]);
-        assert_eq!(p.resolve_with(&mods, &chain).unwrap(), vec![loc, field]);
+        assert_eq!(p.resolve_with(&mods, &chain).unwrap(), want);
     }
     assert!(find_module(&mods, "no-such-module").is_err());
     let overflow = Expr::parse(&format!("{:#x}+1", usize::MAX)).unwrap();
@@ -493,7 +510,7 @@ fn pointer_scan_finds_static_chains_of_depth_one_and_two() {
     let p = me();
     let obj = Box::new([0u8; 0x40]);
     let target = obj.as_ptr() as usize + 0x20;
-    // depth 1: static -> obj. depth 2: static -> block, block+8 -> obj
+    // Depth 1 is static -> obj, and depth 2 is static -> block, block+8 -> obj.
     PTR_ONE.store(obj.as_ptr() as usize, Ordering::SeqCst);
     let block = Box::new([AtomicUsize::new(0), AtomicUsize::new(obj.as_ptr() as usize)]);
     PTR_TWO.store(block.as_ptr() as usize, Ordering::SeqCst);
@@ -519,14 +536,10 @@ fn pointer_scan_finds_static_chains_of_depth_one_and_two() {
     let texts: Vec<String> = paths.iter().map(Expr::to_string).collect();
     assert!(texts.contains(&one), "{one} not in {} paths", texts.len());
     assert!(texts.contains(&two), "{two} not in {} paths", texts.len());
-    // only our chains: parallel tests may change memory other chains go through
+    // Only our chains, because parallel tests may change memory other chains go through.
     for e in [&one, &two] {
         let e = Expr::parse(e).unwrap();
-        assert_eq!(
-            *p.resolve_with(&mods, &e).unwrap().last().unwrap(),
-            target,
-            "{e}"
-        );
+        assert_eq!(p.resolve_with(&mods, &e).unwrap().addr, target, "{e}");
     }
     let depth = |s: &String| s.matches('[').count();
     assert!(texts.windows(2).all(|w| depth(&w[0]) <= depth(&w[1])));
@@ -542,27 +555,32 @@ fn mapped_data_file_is_not_a_module() {
     std::fs::write(&path, [0x42u8; 4096]).unwrap();
     let file = File::open(&path).unwrap();
     let len = NonZeroUsize::new(4096).unwrap();
-    // mapped twice
+    // Mapped twice.
     let maps: Vec<_> = (0..2)
-        .map(|_| unsafe {
-            mmap(
-                None,
-                len,
-                ProtFlags::PROT_READ,
-                MapFlags::MAP_PRIVATE,
-                &file,
-                0,
-            )
-            .unwrap()
+        .map(|_| {
+            // SAFETY: A new private read-only mapping that no Rust reference points into.
+            unsafe {
+                mmap(
+                    None,
+                    len,
+                    ProtFlags::PROT_READ,
+                    MapFlags::MAP_PRIVATE,
+                    &file,
+                    0,
+                )
+                .unwrap()
+            }
         })
         .collect();
     let mods = me().modules().unwrap();
     for p in maps {
+        // SAFETY: This test created it and nothing uses it afterwards.
         unsafe { munmap(p, 4096).unwrap() };
     }
     std::fs::remove_file(&path).unwrap();
     assert!(mods.iter().all(|md| md.path != path));
-    assert!(!mods.is_empty()); // the test binary itself is still a module
+    // The test binary itself is still a module.
+    assert!(!mods.is_empty());
 }
 
 #[test]
@@ -571,7 +589,7 @@ fn anonymous_mapping_after_a_module_is_not_part_of_it() {
     use nix::sys::mman::{MapFlags, ProtFlags, mmap_anonymous, munmap};
     use std::num::NonZeroUsize;
     let page = NonZeroUsize::new(4096).unwrap();
-    // like a heap arena right after a library
+    // Like a heap arena right after a library.
     let (md_path, p) = me()
         .modules()
         .unwrap()
@@ -579,6 +597,7 @@ fn anonymous_mapping_after_a_module_is_not_part_of_it() {
         .find_map(|md| {
             let at = NonZeroUsize::new(md.end)?;
             let flags = MapFlags::MAP_PRIVATE | MapFlags::MAP_FIXED_NOREPLACE;
+            // SAFETY: A new mapping in this process that no Rust reference points into.
             let p = unsafe { mmap_anonymous(Some(at), page, ProtFlags::PROT_READ, flags) };
             Some((md.path, p.ok()?))
         })
@@ -586,6 +605,7 @@ fn anonymous_mapping_after_a_module_is_not_part_of_it() {
     let mods = me().modules().unwrap();
     let addr = p.as_ptr() as usize;
     let label = module_offset(&mods, addr).map(|(md, _)| md.path.clone());
+    // SAFETY: This test created it and nothing uses it afterwards.
     unsafe { munmap(p, 4096).unwrap() };
     assert_eq!(
         label,
@@ -595,7 +615,7 @@ fn anonymous_mapping_after_a_module_is_not_part_of_it() {
     );
 }
 
-// as users write it, with `mat::bytemuck`
+// Written as users write it, with `mat::bytemuck`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 #[bytemuck(crate = "crate::bytemuck")]
@@ -622,15 +642,16 @@ fn read_and_write_structs_and_plain_types() {
         id: u64::MAX,
     };
     p.write(addr, &new).unwrap();
+    // SAFETY: The pointer comes from a live Box this test owns.
     assert_eq!(unsafe { std::ptr::read_volatile(&*rec) }, new);
 
-    // unaligned: a Record one byte into a byte buffer
+    // Unaligned, as a Record one byte into a byte buffer.
     let buf = Box::new([0u8; 32]);
     let at = buf.as_ptr() as usize + 1;
     p.write(at, &new).unwrap();
     assert_eq!(p.read::<Record>(at).unwrap(), new);
 
-    // other plain types share the same two functions
+    // Other plain types share the same two functions.
     p.write(at, &-12345i16).unwrap();
     assert_eq!(p.read::<i16>(at).unwrap(), -12345);
     p.write(at, &0xdead_beef_cafe_f00du64).unwrap();
@@ -651,34 +672,42 @@ fn write_changes_one_value_in_place() {
     let pos = Box::new([-12161.199f32, 512.5, 64.0]);
     let addr = pos.as_ptr() as usize;
     p.write(addr + 4, &1000.25f32).unwrap();
+    // SAFETY: The pointer comes from a live Box this test owns.
     let after: [f32; 3] = unsafe { std::ptr::read_volatile(&*pos) };
-    assert_eq!(after, [-12161.199, 1000.25, 64.0]); // only y changed
+    // Only y changed.
+    assert_eq!(after, [-12161.199, 1000.25, 64.0]);
     assert_eq!(p.read::<f32>(addr + 4).unwrap(), 1000.25);
 }
 
-/// Two RW pages, the second made read-only. Returns the base.
+/// Maps two RW pages, makes the second read-only and returns the base.
 #[cfg(target_os = "linux")]
 fn rw_then_ro_pages() -> usize {
     use nix::sys::mman::{MapFlags, ProtFlags, mmap_anonymous, mprotect};
     let two = std::num::NonZeroUsize::new(8192).unwrap();
     let rw = ProtFlags::PROT_READ | ProtFlags::PROT_WRITE;
+    // SAFETY: A new mapping in this process that no Rust reference points into.
     let p = unsafe { mmap_anonymous(None, two, rw, MapFlags::MAP_PRIVATE).unwrap() };
-    unsafe { mprotect(p.byte_add(4096), 4096, ProtFlags::PROT_READ).unwrap() };
+    // SAFETY: The second page lies inside the two-page mapping above.
+    let second = unsafe { p.byte_add(4096) };
+    // SAFETY: The pages belong to this test's own mapping and hold no Rust data.
+    unsafe { mprotect(second, 4096, ProtFlags::PROT_READ).unwrap() };
     p.as_ptr() as usize
 }
 
 #[cfg(target_os = "linux")]
 fn unmap_pages(base: usize, len: usize) {
     let p = std::ptr::NonNull::new(base as *mut std::ffi::c_void).unwrap();
+    // SAFETY: This test created it and nothing uses it afterwards.
     unsafe { nix::sys::mman::munmap(p, len).unwrap() };
 }
 
-/// Three RW pages with the middle one then made inaccessible, in this process. Returns the base.
+/// Maps three RW pages in this process and returns the base.
 #[cfg(target_os = "linux")]
 fn three_pages() -> usize {
     use nix::sys::mman::{MapFlags, ProtFlags, mmap_anonymous};
     let len = std::num::NonZeroUsize::new(3 * 4096).unwrap();
     let rw = ProtFlags::PROT_READ | ProtFlags::PROT_WRITE;
+    // SAFETY: A new mapping in this process that no Rust reference points into.
     let p = unsafe { mmap_anonymous(None, len, rw, MapFlags::MAP_PRIVATE).unwrap() };
     p.as_ptr() as usize
 }
@@ -687,12 +716,16 @@ fn three_pages() -> usize {
 fn hide_middle(base: usize) {
     use nix::sys::mman::{ProtFlags, mprotect};
     let p = std::ptr::NonNull::new((base + 4096) as *mut std::ffi::c_void).unwrap();
+    // SAFETY: The pages belong to this test's own mapping and hold no Rust data.
     unsafe { mprotect(p, 4096, ProtFlags::PROT_NONE).unwrap() };
 }
 
 #[cfg(windows)]
 fn rw_then_ro_pages() -> usize {
-    use windows_sys::Win32::System::Memory::*;
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RESERVE, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualProtect,
+    };
+    // SAFETY: A new mapping in this process that no Rust reference points into.
     let p = unsafe {
         VirtualAlloc(
             std::ptr::null(),
@@ -703,8 +736,11 @@ fn rw_then_ro_pages() -> usize {
     };
     assert!(!p.is_null());
     let mut old = 0;
+    // SAFETY: The second page lies inside the two-page allocation above.
+    let second = unsafe { p.byte_add(4096) };
     assert_ne!(
-        unsafe { VirtualProtect(p.byte_add(4096), 4096, PAGE_READONLY, &mut old) },
+        // SAFETY: The pages belong to this test's own mapping and hold no Rust data.
+        unsafe { VirtualProtect(second, 4096, PAGE_READONLY, &mut old) },
         0
     );
     p as usize
@@ -712,7 +748,10 @@ fn rw_then_ro_pages() -> usize {
 
 #[cfg(windows)]
 fn three_pages() -> usize {
-    use windows_sys::Win32::System::Memory::*;
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc,
+    };
+    // SAFETY: A new mapping in this process that no Rust reference points into.
     let p = unsafe {
         VirtualAlloc(
             std::ptr::null(),
@@ -729,12 +768,14 @@ fn three_pages() -> usize {
 fn hide_middle(base: usize) {
     use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
     let middle = (base + 4096) as *mut std::ffi::c_void;
+    // SAFETY: This test created it and nothing uses it afterwards.
     assert_ne!(unsafe { VirtualFree(middle, 4096, MEM_DECOMMIT) }, 0);
 }
 
 #[cfg(windows)]
 fn unmap_pages(base: usize, _len: usize) {
     use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+    // SAFETY: This test created it and nothing uses it afterwards.
     assert_ne!(unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) }, 0);
 }
 
@@ -742,7 +783,7 @@ fn unmap_pages(base: usize, _len: usize) {
 fn write_refuses_read_only_and_unmapped_memory_without_partial_writes() {
     let p = me();
     let base = rw_then_ro_pages();
-    // a write spanning both pages must not touch the first page
+    // A write spanning both pages must not touch the first page.
     let err = p.write_bytes(base + 4094, &[1, 2, 3, 4]).unwrap_err();
     assert!(matches!(err, Error::NotWritable { .. }), "{err}");
     assert_eq!(p.read_bytes(base + 4094, 2).unwrap(), [0, 0]);
@@ -750,7 +791,7 @@ fn write_refuses_read_only_and_unmapped_memory_without_partial_writes() {
     assert_eq!(p.read_bytes(base + 4096, 1).unwrap(), [0]);
 
     unmap_pages(base, 8192);
-    // not `base`: other tests' threads may map it once freed
+    // Not `base`, because other tests' threads may map it once freed.
     let err = p.write_bytes(0x10, &[1]).unwrap_err();
     assert!(matches!(err, Error::NotMapped { addr: 0x10 }), "{err}");
 }
@@ -758,9 +799,12 @@ fn write_refuses_read_only_and_unmapped_memory_without_partial_writes() {
 #[test]
 #[cfg(windows)]
 fn guard_pages_are_not_writable() {
-    use windows_sys::Win32::System::Memory::*;
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RESERVE, PAGE_GUARD, PAGE_READWRITE, VirtualAlloc,
+    };
     let p = me();
     let prot = PAGE_READWRITE | PAGE_GUARD;
+    // SAFETY: A new mapping in this process that no Rust reference points into.
     let page = unsafe { VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, prot) };
     assert!(!page.is_null());
     let err = p.write_bytes(page as usize, &[1]).unwrap_err();
@@ -775,9 +819,12 @@ fn guard_pages_are_not_writable() {
 fn data_view_of_the_exe_is_not_part_of_its_module() {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Memory::*;
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY, UnmapViewOfFile,
+    };
     let exe = std::env::current_exe().unwrap();
     let file = File::open(&exe).unwrap();
+    // SAFETY: A new mapping in this process that no Rust reference points into.
     let map = unsafe {
         CreateFileMappingW(
             file.as_raw_handle(),
@@ -789,10 +836,13 @@ fn data_view_of_the_exe_is_not_part_of_its_module() {
         )
     };
     assert!(!map.is_null());
+    // SAFETY: A new mapping in this process that no Rust reference points into.
     let view = unsafe { MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) };
     let at = view.Value as usize;
     let mods = me().modules().unwrap();
+    // SAFETY: This test created it and nothing uses it afterwards.
     unsafe { UnmapViewOfFile(view) };
+    // SAFETY: This test created it and nothing uses it afterwards.
     unsafe { CloseHandle(map) };
     assert_ne!(at, 0);
     assert!(
@@ -819,7 +869,7 @@ fn reads_continue_past_a_hole_in_a_region() {
     let dir = std::env::temp_dir().join(format!("mat-hole-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (before, after, dump) = (dir.join("before"), dir.join("after"), dir.join("dump"));
-    // the hole appears after the snapshot, like a page freed while a scan runs
+    // The hole appears after the snapshot, like a page freed while a scan runs.
     p.dump_regions(
         std::slice::from_ref(&r),
         &mut File::create(&before).unwrap(),
@@ -827,7 +877,7 @@ fn reads_continue_past_a_hole_in_a_region() {
     )
     .unwrap();
     hide_middle(base);
-    // older Wine reads its own freed pages, which leaves no hole to test
+    // Older Wine reads its own freed pages, which leaves no hole to test.
     if p.read_bytes(base + 4096, 1).is_ok() {
         eprintln!("middle page still readable here, skipping");
         unmap_pages(base, 3 * 4096);
@@ -874,7 +924,8 @@ fn reads_continue_past_a_hole_in_a_region() {
             &mut out,
         )
         .unwrap();
-    assert_eq!(kept, 2 * 4096 / 4); // every slot outside the hole
+    // Every slot outside the hole.
+    assert_eq!(kept, 2 * 4096 / 4);
     unmap_pages(base, 3 * 4096);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -885,10 +936,11 @@ fn unreadable_process_is_an_error_not_zero_results() {
     {
         use std::os::unix::fs::MetadataExt;
         if std::fs::metadata("/proc/self").unwrap().uid() == 0 {
-            return; // root can read pid 1
+            // Root can read pid 1.
+            return;
         }
     }
-    // Windows has no pid 1
+    // Windows has no pid 1.
     assert!(Process::open(1).unwrap_err().is_fatal());
     let p = Process {
         pid: 1,
@@ -916,7 +968,7 @@ fn find_by_name_skips_this_process_and_reports_misses() {
         Process::find("no-such-process-name"),
         Err(Error::NoProcess(_))
     ));
-    // `find` never returns the caller
+    // `find` never returns the caller.
     assert!(matches!(
         Process::find(&exe_name()),
         Err(Error::NoProcess(_))
@@ -926,4 +978,34 @@ fn find_by_name_skips_this_process_and_reports_misses() {
     let mine = all.iter().find(|p| p.pid == me).unwrap();
     assert_eq!(mine.exe.as_deref(), Some(exe_name().as_str()));
     assert!(mine.is_named(&exe_name()) && !mine.is_named("no-such-process-name"));
+}
+
+#[test]
+fn labels_module_addresses() {
+    let mods = [Module {
+        path: "/x/module.dll".into(),
+        base: 0x1000,
+        end: 0x9000,
+    }];
+    assert_eq!(
+        module_label(&mods, 0x1040).as_deref(),
+        Some("module.dll+0x40")
+    );
+    assert_eq!(module_label(&mods, 0x9000), None);
+}
+
+#[test]
+fn describes_slots_by_their_guess() {
+    let mods = [Module {
+        path: "/x/module.dll".into(),
+        base: 0x1000,
+        end: 0x9000,
+    }];
+    let floats = [1.5f32.to_ne_bytes(), 2f32.to_ne_bytes()].concat();
+    assert_eq!(Guess::Floats.describe(&floats, &mods), "f32 1.5, 2");
+    assert_eq!(Guess::Ints.describe(&floats[..4], &mods), "i32 1069547520");
+    assert_eq!(Guess::Text.describe(b"abc\0", &mods), "\"abc\"");
+    let ptr = 0x1010u64.to_ne_bytes();
+    let to = Guess::Pointer(0x1010);
+    assert_eq!(to.describe(&ptr, &mods), "-> module.dll+0x10");
 }

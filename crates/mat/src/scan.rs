@@ -1,29 +1,39 @@
+//! Value scans, pattern searches and pointer references, one region per thread.
+
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::error::{Error, Result};
 use crate::pattern::Pattern;
 use crate::progress::{self, Progress, tick};
 use crate::value::{Cand, Cond, ValueType};
-use crate::{Module, Process, Region, find_module};
+use crate::{Module, PAGE, Process, Region, decode_ptr, find_module};
 
 /// Bytes per read, so huge regions don't need huge buffers.
 pub(crate) const CHUNK: usize = 1 << 20;
 
+/// The default [`ScanOptions::limit`].
+// Ten million hits of 16 bytes each stay well under a gigabyte.
+pub(crate) const DEFAULT_LIMIT: usize = 10_000_000;
+
+/// Which regions a scan reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Scope {
     /// Writable regions, where live values are.
     #[default]
     Writable,
+    /// Every readable region.
     All,
     /// Readable regions inside this module.
     Module(String),
 }
 
+/// Settings shared by scans, pattern searches and dumps.
 #[derive(Clone, Debug)]
 pub struct ScanOptions {
+    /// The regions to read.
     pub scope: Scope,
-    /// Bytes between candidates. `None` means the value's size.
+    /// Bytes between candidates, or the value's size when `None`.
     pub align: Option<usize>,
     /// Most hits a scan, pattern search or refs may return before failing with [`Error::TooMany`].
     pub limit: usize,
@@ -36,7 +46,7 @@ impl Default for ScanOptions {
         ScanOptions {
             scope: Scope::Writable,
             align: None,
-            limit: 10_000_000,
+            limit: DEFAULT_LIMIT,
             progress: None,
         }
     }
@@ -50,9 +60,35 @@ fn count_hits(found: &AtomicUsize, n: usize, limit: usize) -> Result<()> {
     Ok(())
 }
 
-/// Total bytes in `regions`.
+/// Returns the total bytes in `regions`.
 pub(crate) fn region_bytes(regions: &[Region]) -> usize {
     regions.iter().map(|r| r.end - r.start).sum()
+}
+
+/// Locks `m`, ignoring poison.
+// A panicking scan thread re-panics when its scope ends, so poisoned data is never used.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What [`read_chunk`] does when the first page is unreadable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FirstPage {
+    /// Fails the whole read, so a region like [vvar] is skipped after two syscalls.
+    MustRead,
+    /// Reads around it like any other hole.
+    MayFail,
+}
+
+impl FirstPage {
+    /// Returns [`FirstPage::MustRead`] for the first piece of a region.
+    fn at(addr: usize, start: usize) -> Self {
+        if addr == start {
+            FirstPage::MustRead
+        } else {
+            FirstPage::MayFail
+        }
+    }
 }
 
 impl ScanOptions {
@@ -71,14 +107,14 @@ impl ScanOptions {
     }
 }
 
-const PAGE: usize = 0x1000;
-
 /// Bytes read, with zeros where unreadable, and the readable (from, to) offsets in them.
 pub type Runs = (Vec<u8>, Vec<(usize, usize)>);
 
-/// Reads `len` bytes at `addr` and returns them with the readable (from, to) offsets. A hole (memory freed or protected since the regions were listed) is read around page by page. With `first`, an unreadable first page fails the whole read, so a region like [vvar] is skipped after two syscalls.
-pub(crate) fn read_chunk(p: &Process, addr: usize, len: usize, first: bool) -> Result<Runs> {
-    // Windows fails the whole read if any page is unreadable, so only the first page decides
+/// Reads `len` bytes at `addr` and returns them with the readable (from, to) offsets.
+///
+/// A hole, such as memory freed or protected since the regions were listed, is read around page by page.
+pub(crate) fn read_chunk(p: &Process, addr: usize, len: usize, first: FirstPage) -> Result<Runs> {
+    // Windows fails the whole read if any page is unreadable, so only the first page decides.
     let mut failed = match p.read_bytes(addr, len) {
         Ok(b) if b.len() == len => return Ok((b, vec![(0, len)])),
         Err(e) if e.is_fatal() => return Err(e),
@@ -100,7 +136,9 @@ pub(crate) fn read_chunk(p: &Process, addr: usize, len: usize, first: bool) -> R
                 }
             }
             Err(e) if e.is_fatal() => return Err(e),
-            Err(e) if first && from == 0 => return Err(failed.take().unwrap_or(e)),
+            Err(e) if first == FirstPage::MustRead && from == 0 => {
+                return Err(failed.take().unwrap_or(e));
+            }
             _ => {}
         }
         from = to;
@@ -108,7 +146,9 @@ pub(crate) fn read_chunk(p: &Process, addr: usize, len: usize, first: bool) -> R
     Ok((buf, ok))
 }
 
-/// Reads [start, end) in CHUNK pieces, calling `f` for each readable run, and returns the bytes read. Errors only if the first byte is unreadable, the process is gone, `progress` was cancelled or `f` fails.
+/// Reads [start, end) in [`CHUNK`] pieces, calling `f` for each readable run, and returns the bytes read.
+///
+/// It fails only if the first byte is unreadable, the process is gone, `progress` was cancelled or `f` fails.
 pub(crate) fn read_region(
     p: &Process,
     start: usize,
@@ -119,7 +159,7 @@ pub(crate) fn read_region(
     let (mut addr, mut total) = (start, 0);
     while addr < end {
         let len = CHUNK.min(end - addr);
-        let (buf, ok) = read_chunk(p, addr, len, addr == start)?;
+        let (buf, ok) = read_chunk(p, addr, len, FirstPage::at(addr, start))?;
         for (from, to) in ok {
             f(addr + from, &buf[from..to])?;
             total += to - from;
@@ -130,7 +170,10 @@ pub(crate) fn read_region(
     Ok(total)
 }
 
-/// [`read_region`] with `overlap` extra bytes per piece, so nothing straddling two pieces is missed. `f` reports only matches starting below `starts`.
+/// Reads a region as [`read_region`] does, with `overlap` extra bytes per piece.
+///
+/// The overlap means nothing straddling two pieces is missed.
+/// `f` reports only matches starting below `starts`.
 pub(crate) fn read_windows(
     p: &Process,
     r: &Region,
@@ -142,7 +185,7 @@ pub(crate) fn read_windows(
     while addr < r.end {
         let step = CHUNK.min(r.end - addr);
         let len = (step + overlap).min(r.end - addr);
-        let (buf, ok) = read_chunk(p, addr, len, addr == r.start)?;
+        let (buf, ok) = read_chunk(p, addr, len, FirstPage::at(addr, r.start))?;
         for (from, to) in ok.into_iter().filter(|&(from, _)| from < step) {
             f(addr + from, &buf[from..to], (step - from).min(to - from))?;
         }
@@ -153,12 +196,20 @@ pub(crate) fn read_windows(
 }
 
 impl Process {
-    /// Reads `len` bytes around unreadable pages, for views that show holes. Fails only if the process is out of reach.
+    /// Reads `len` bytes around unreadable pages, for views that show holes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a fatal error when the process is out of reach.
     pub fn read_runs(&self, addr: usize, len: usize) -> Result<Runs> {
-        read_chunk(self, addr, len, false)
+        read_chunk(self, addr, len, FirstPage::MayFail)
     }
 
-    /// Readable regions in `scope`, clipped to the module for [`Scope::Module`].
+    /// Returns the readable regions in `scope`, clipped to the module for [`Scope::Module`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a fatal error when the process is out of reach, or [`Error::NoModule`] for a missing module.
     pub fn scope_regions(&self, scope: &Scope) -> Result<Vec<Region>> {
         match scope {
             Scope::All => self.readable_regions(),
@@ -169,7 +220,7 @@ impl Process {
         }
     }
 
-    /// Readable regions clipped to `md`'s image.
+    /// Returns the readable regions clipped to `md`'s image.
     pub(crate) fn module_regions(&self, md: &Module) -> Result<Vec<Region>> {
         Ok((self.readable_regions()?.into_iter())
             .filter(|r| r.start < md.end && md.base < r.end)
@@ -181,7 +232,9 @@ impl Process {
             .collect())
     }
 
-    /// Runs `f` on each region in parallel and joins the results in region order. Skips unreadable regions.
+    /// Runs `f` on each region in parallel and joins the results in region order.
+    ///
+    /// Unreadable regions are skipped.
     pub(crate) fn par_regions<T: Send>(
         &self,
         regions: &[Region],
@@ -196,17 +249,17 @@ impl Process {
                 s.spawn(|| {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
-                        if i >= regions.len() || failed.lock().unwrap().is_some() {
+                        if i >= regions.len() || lock(&failed).is_some() {
                             return;
                         }
                         let r = &regions[i];
                         match f(r) {
-                            Ok(v) => done.lock().unwrap().push((i, v)),
+                            Ok(v) => lock(&done).push((i, v)),
                             Err(e @ Error::Unreadable { .. }) => {
-                                tracing::debug!("{:#x}-{:#x} {}: {e}", r.start, r.end, r.name)
+                                tracing::debug!("{:#x}-{:#x} {}: {e}", r.start, r.end, r.name);
                             }
                             Err(e) => {
-                                failed.lock().unwrap().get_or_insert(e);
+                                lock(&failed).get_or_insert(e);
                                 return;
                             }
                         }
@@ -214,15 +267,21 @@ impl Process {
                 });
             }
         });
-        if let Some(e) = failed.into_inner().unwrap() {
+        if let Some(e) = failed.into_inner().unwrap_or_else(PoisonError::into_inner) {
             return Err(e);
         }
-        let mut done = done.into_inner().unwrap();
+        let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
         done.sort_unstable_by_key(|(i, _)| *i);
         Ok(done.into_iter().flat_map(|(_, v)| v).collect())
     }
 
-    /// Values matching `cond`, which must not need a previous value (`Eq`, `Range`, `Ne`, `Gt` or `Lt`).
+    /// Returns the values matching `cond`, which must not need a previous value.
+    ///
+    /// The conditions that qualify are `Eq`, `Range`, `Ne`, `Gt` and `Lt`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for a bad condition, [`Error::TooMany`], [`Error::Cancelled`] or a fatal error.
     pub fn scan(&self, ty: ValueType, cond: &Cond, opts: &ScanOptions) -> Result<Vec<Cand>> {
         cond.validate(ty)?;
         if cond.needs_old() {
@@ -254,7 +313,11 @@ impl Process {
         Ok(hits)
     }
 
-    /// Addresses of `pattern`, at multiples of `opts.align` (default 1).
+    /// Returns the addresses of `pattern`, at multiples of `opts.align`, which defaults to 1.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for an all-wildcard pattern, [`Error::TooMany`], [`Error::Cancelled`] or a fatal error.
     pub fn find_pattern(&self, pattern: &Pattern, opts: &ScanOptions) -> Result<Vec<usize>> {
         if !pattern.0.iter().any(Option::is_some) {
             return Err(Error::Invalid(
@@ -264,7 +327,7 @@ impl Process {
         self.find_in(pattern, &self.scope_regions(&opts.scope)?, opts)
     }
 
-    /// [`Process::find_pattern`] over regions the caller already has, ignoring `opts.scope`.
+    /// Searches as [`Process::find_pattern`] does over regions the caller already has, ignoring `opts.scope`.
     pub(crate) fn find_in(
         &self,
         pattern: &Pattern,
@@ -282,7 +345,7 @@ impl Process {
                 pattern.len() - 1,
                 opts.progress(),
                 |base, buf, starts| {
-                    // regions are page-aligned
+                    // Regions are page-aligned, so matches align as their addresses do.
                     let before = hits.len();
                     hits.extend(
                         pattern
@@ -299,7 +362,11 @@ impl Process {
         Ok(hits)
     }
 
-    /// [`Process::find_pattern`] within one module.
+    /// Searches for `pattern` within one module, at every byte.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Process::find_pattern`] does, or with [`Error::NoModule`].
     pub fn find_signature(&self, module: &str, pattern: &Pattern) -> Result<Vec<usize>> {
         let opts = ScanOptions {
             scope: Scope::Module(module.to_owned()),
@@ -309,7 +376,11 @@ impl Process {
         self.find_pattern(pattern, &opts)
     }
 
-    /// Target of the x86-64 RIP-relative operand at `insn + disp_off`, for an `insn_len`-byte instruction.
+    /// Returns the target of the x86-64 RIP-relative operand at `insn + disp_off`, for an `insn_len`-byte instruction.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error or [`Error::Overflow`].
     pub fn rip_target(&self, insn: usize, disp_off: usize, insn_len: usize) -> Result<usize> {
         let field = (insn.checked_add(disp_off))
             .ok_or_else(|| Error::Overflow(format!("{insn:#x} + {disp_off:#x}")))?;
@@ -319,7 +390,11 @@ impl Process {
             .ok_or_else(|| Error::Overflow(format!("{insn:#x} + {insn_len} + {disp:#x}")))
     }
 
-    /// Pointers in `opts.scope` into [target - max_off, target], as (location, value).
+    /// Returns the pointers in `opts.scope` into [target - max_off, target], as (location, value).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::TooMany`], [`Error::Cancelled`] or a fatal error.
     pub fn refs(
         &self,
         target: usize,
@@ -336,10 +411,7 @@ impl Process {
             read_region(self, r.start, r.end, opts.progress(), |base, buf| {
                 let before = hits.len();
                 for (i, b) in buf.chunks_exact(size).enumerate() {
-                    let v = match size {
-                        4 => u32::from_ne_bytes(b.try_into().unwrap()) as usize,
-                        _ => u64::from_ne_bytes(b.try_into().unwrap()) as usize,
-                    };
+                    let v = decode_ptr(b);
                     if (lo..=target).contains(&v) {
                         hits.push((base + i * size, v));
                     }
@@ -352,7 +424,11 @@ impl Process {
         Ok(hits)
     }
 
-    /// Candidates still readable and matching `cond`, with their current values.
+    /// Returns the candidates still readable and matching `cond`, with their current values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for a bad condition or candidate type, or a fatal error.
     pub fn filter(&self, ty: ValueType, cands: &[Cand], cond: &Cond) -> Result<Vec<Cand>> {
         cond.validate(ty)?;
         if let Some((addr, v)) = cands.iter().find(|(_, v)| v.ty() != ty) {

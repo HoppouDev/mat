@@ -1,19 +1,24 @@
+//! Byte patterns with wildcards, for pattern and signature searches.
+
 use std::fmt;
 use std::str::FromStr;
 
-use crate::error::{Error, Result};
+use crate::error::ParseError;
 
-/// Bytes to find. `None` matches any byte.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pattern(pub Vec<Option<u8>>);
+/// Bytes to find, with at least one that is not a wildcard.
+///
+/// `None` matches any byte.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Pattern(pub(crate) Vec<Option<u8>>);
 
 impl Pattern {
-    /// `"48 8B 05 ?? ?? ?? ??"`: hex bytes, with `??` or `?` for any byte.
-    pub fn parse_hex(s: &str) -> Result<Self> {
-        let bad = |reason: &str| Error::Parse {
-            input: s.to_owned(),
-            reason: reason.to_owned(),
-        };
+    /// Parses hex bytes such as `"48 8B 05 ?? ?? ?? ??"`, with `??` or `?` for any byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParseError`] for a token that is not two hex digits, or when every byte is a wildcard.
+    pub fn parse_hex(s: &str) -> Result<Self, ParseError> {
+        let bad = |reason: &str| ParseError::new(s, reason);
         let bytes = s
             .split_whitespace()
             .map(|t| match t {
@@ -23,15 +28,16 @@ impl Pattern {
                     .map_err(|_| bad("expected two hex digits or ??")),
                 _ => Err(bad("expected two hex digits or ??")),
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
         Pattern::new(bytes).ok_or_else(|| bad("needs at least one non-wildcard byte"))
     }
 
+    /// Builds a pattern that matches `b` exactly.
     pub fn bytes(b: &[u8]) -> Self {
         Pattern(b.iter().copied().map(Some).collect())
     }
 
-    /// UTF-16LE text.
+    /// Builds a pattern that matches `s` as UTF-16LE text.
     pub fn utf16(s: &str) -> Self {
         Pattern::bytes(
             &s.encode_utf16()
@@ -44,27 +50,35 @@ impl Pattern {
         bytes.iter().any(Option::is_some).then_some(Pattern(bytes))
     }
 
+    /// Returns the bytes, with `None` for each wildcard.
+    pub fn as_slice(&self) -> &[Option<u8>] {
+        &self.0
+    }
+
+    /// Returns the pattern's length in bytes.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Returns whether the pattern has no bytes.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Returns whether `b` starts with bytes that fit the pattern.
     pub fn matches(&self, b: &[u8]) -> bool {
         fits(&self.0, b)
     }
 
-    /// Match starts in `b` below `limit`.
+    /// Returns the match starts in `b` below `limit`, at multiples of `align`.
     pub(crate) fn find_all(&self, b: &[u8], limit: usize, align: usize) -> Vec<usize> {
-        // anchor on the first fixed byte to reject most positions with one compare
+        // Anchoring on the first fixed byte rejects most positions with one compare.
         let (anchor, byte) = self
             .0
             .iter()
             .enumerate()
             .find_map(|(i, p)| Some((i, (*p)?)))
-            .expect("a pattern has a fixed byte");
+            .expect("Pattern::parse_hex and find_pattern reject all-wildcard patterns");
         let mut hits = Vec::new();
         let mut i = 0;
         while i < limit && i + self.0.len() <= b.len() {
@@ -77,14 +91,14 @@ impl Pattern {
     }
 }
 
-/// Whether `b` starts with bytes that fit `mask`, where `None` fits any byte.
+/// Returns whether `b` starts with bytes that fit `mask`, where `None` fits any byte.
 pub(crate) fn fits(mask: &[Option<u8>], b: &[u8]) -> bool {
     b.len() >= mask.len() && mask.iter().zip(b).all(|(m, b)| m.is_none_or(|m| m == *b))
 }
 
 impl FromStr for Pattern {
-    type Err = Error;
-    fn from_str(s: &str) -> Result<Self> {
+    type Err = ParseError;
+    fn from_str(s: &str) -> Result<Self, ParseError> {
         Pattern::parse_hex(s)
     }
 }

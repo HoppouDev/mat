@@ -1,8 +1,10 @@
-//! Unique code signatures, grown one whole instruction at a time with address-bearing bytes wildcarded, as common signature makers do.
+//! Unique code signatures, as common signature makers build them.
+//!
+//! A signature grows one whole instruction at a time, with address-bearing bytes wildcarded.
 
 use iced_x86::{Code, ConstantOffsets, Decoder, DecoderOptions, Instruction, OpKind};
 
-use crate::disasm::{MAX_INSN, absolute_address};
+use crate::disasm::{MAX_INSN_LEN, absolute_address};
 use crate::error::{Error, Result};
 use crate::pattern::fits;
 use crate::progress::{self, Progress};
@@ -26,44 +28,47 @@ pub enum Resolve {
     /// The match is the address.
     Here,
     /// The RIP-relative displacement at match + `field`, counted from match + `len` (`mat sig --rip field,len`).
-    Rip { field: usize, len: usize },
+    Rip {
+        /// Offset of the displacement in the instruction.
+        field: usize,
+        /// The instruction's length.
+        len: usize,
+    },
     /// The absolute address stored at match + `field` (`mat sig --abs field`).
-    Abs { field: usize },
+    Abs {
+        /// Offset of the address in the instruction.
+        field: usize,
+    },
 }
 
-/// A verified signature: its pattern matches only at `anchor` in its module and `resolve` leads back to the address.
+/// A verified signature.
+///
+/// Its pattern matches only at `anchor` in its module and `resolve` leads back to the address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
+    /// The bytes to search for.
     pub pattern: Pattern,
+    /// Where the pattern matches.
     pub anchor: usize,
+    /// How a match leads to the address.
     pub resolve: Resolve,
 }
 
 /// An instruction that names an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CodeRef {
+    /// The instruction's address.
     pub insn: usize,
-    pub len: usize,
-    /// Offset of the address field in the instruction.
-    pub field: usize,
-    /// A RIP-relative displacement, else an absolute address.
-    pub rip: bool,
-}
-
-impl CodeRef {
-    pub fn resolve(&self) -> Resolve {
-        match self.rip {
-            true => Resolve::Rip {
-                field: self.field,
-                len: self.len,
-            },
-            false => Resolve::Abs { field: self.field },
-        }
-    }
+    /// How the instruction's bytes lead to the address.
+    pub resolve: Resolve,
 }
 
 impl Process {
-    /// The address a signature match at `at` leads to.
+    /// Returns the address a signature match at `at` leads to.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error or [`Error::Overflow`].
     pub fn resolve_match(&self, at: usize, how: Resolve) -> Result<usize> {
         match how {
             Resolve::Here => Ok(at),
@@ -75,7 +80,13 @@ impl Process {
         }
     }
 
-    /// Instructions in `module`'s executable regions that name `target`. A linear sweep, so data placed in code can hide or fake a reference.
+    /// Returns the instructions in `module`'s executable regions that name `target`.
+    ///
+    /// The sweep is linear, so data placed in code can hide or fake a reference.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`] on a host that is not x86, [`Error::Cancelled`] or a fatal error.
     pub fn code_refs(
         &self,
         module: &Module,
@@ -85,7 +96,7 @@ impl Process {
         self.sweep(&self.module_regions(module)?, target, progress)
     }
 
-    /// [`Process::code_refs`] over a module's regions the caller already has.
+    /// Sweeps as [`Process::code_refs`] does over a module's regions the caller already has.
     fn sweep(
         &self,
         regions: &[Region],
@@ -98,8 +109,8 @@ impl Process {
         let (mut refs, mut insn) = (Vec::new(), Instruction::default());
         for r in regions {
             let mut next = r.start;
-            let swept = read_windows(self, r, MAX_INSN - 1, progress, |base, buf, starts| {
-                // instructions continue across pieces, and a hole restarts them at the next readable byte
+            let swept = read_windows(self, r, MAX_INSN_LEN - 1, progress, |base, buf, starts| {
+                // Instructions continue across pieces, and a hole restarts them at the next readable byte.
                 next = next.max(base);
                 let skip = next - base;
                 if skip >= starts {
@@ -115,7 +126,7 @@ impl Process {
                     }
                     if !insn.is_invalid() {
                         let co = decoder.get_constant_offsets(&insn);
-                        refs.extend(reference(&insn, &co, target, bitness));
+                        refs.extend(reference(&insn, co, target, bitness));
                     }
                 }
                 next += decoder.position();
@@ -130,7 +141,13 @@ impl Process {
         Ok(refs)
     }
 
-    /// The shortest whole-instruction pattern from `anchor` that matches only there in `module`, at most `max_len` bytes.
+    /// Returns the shortest whole-instruction pattern from `anchor` that matches only there in `module`.
+    ///
+    /// The pattern is at most `max_len` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotUnique`] when no pattern that short is unique, [`Error::Invalid`] for an anchor outside `module`, or a fatal error.
     pub fn make_signature(
         &self,
         module: &Module,
@@ -147,7 +164,7 @@ impl Process {
         )
     }
 
-    /// [`Process::make_signature`] with the module list and the module's regions loaded once by the caller.
+    /// Grows a signature as [`Process::make_signature`] does, with the module list and the module's regions loaded once by the caller.
     fn grow(
         &self,
         module: &Module,
@@ -163,7 +180,7 @@ impl Process {
                 module.name()
             )));
         }
-        let (mut bytes, runs) = self.read_runs(anchor, max_len + MAX_INSN)?;
+        let (mut bytes, runs) = self.read_runs(anchor, max_len + MAX_INSN_LEN)?;
         bytes.truncate(runs.first().filter(|r| r.0 == 0).map_or(0, |r| r.1));
         let opts = ScanOptions {
             align: Some(1),
@@ -176,17 +193,17 @@ impl Process {
         while decoder.can_decode() {
             let at = decoder.position();
             decoder.decode_out(&mut insn);
-            // int3 is padding, and the bytes after it belong to another function
+            // An int3 is padding, and the bytes after it belong to another function.
             let end = at + insn.len();
             if insn.is_invalid() || insn.code() == Code::Int3 || end > max_len {
                 break;
             }
             let co = decoder.get_constant_offsets(&insn);
-            pattern.0.extend(mask(&insn, &co, &bytes[at..end], mods));
+            pattern.0.extend(mask(&insn, co, &bytes[at..end], mods));
             if pattern.len() < MIN_SEARCH {
                 continue;
             }
-            // one pass over the module, then only the earlier matches are checked again
+            // One pass over the module, then only the earlier matches are checked again.
             let found = match matches.take() {
                 None => self.find_in(&pattern, regions, &opts)?,
                 Some(prev) => self.narrow(prev, &pattern.0[..end], at)?,
@@ -207,7 +224,7 @@ impl Process {
         })
     }
 
-    /// The matches whose bytes from `from` on still fit `mask[from..]`.
+    /// Returns the matches whose bytes from `from` on still fit `mask[from..]`.
     fn narrow(&self, matches: Vec<usize>, mask: &[Option<u8>], from: usize) -> Result<Vec<usize>> {
         let addrs: Vec<usize> = matches.iter().map(|m| m + from).collect();
         let mut keep = vec![false; matches.len()];
@@ -219,14 +236,20 @@ impl Process {
             .collect())
     }
 
-    /// Verified signatures for `addr`: one at it when it is code, else at its references in `module`, shortest first.
+    /// Returns verified signatures for `addr`, shortest first.
+    ///
+    /// Code gets one signature at `addr`, and data gets signatures at its references in `module`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotUnique`] when no signature verifies, [`Error::Invalid`] when no code names `addr`, [`Error::Cancelled`] or a fatal error.
     pub fn signatures(
         &self,
         module: &Module,
         addr: usize,
         progress: Option<&Progress>,
     ) -> Result<Vec<Signature>> {
-        // loaded once and shared by the sweep, every signature and the checks
+        // Loaded once and shared by the sweep, every signature and the checks.
         let mods = self.modules()?;
         let regions = self.module_regions(module)?;
         let code = (regions.iter())
@@ -253,7 +276,7 @@ impl Process {
                     Ok(pattern) => sigs.push(Signature {
                         pattern,
                         anchor: r.insn,
-                        resolve: r.resolve(),
+                        resolve: r.resolve,
                     }),
                     Err(Error::NotUnique { .. }) => {}
                     Err(e) => return Err(e),
@@ -269,7 +292,7 @@ impl Process {
         let mut verified = Vec::new();
         for s in sigs {
             let only_anchor = self.find_in(&s.pattern, &regions, &exact)? == [s.anchor];
-            // one unreadable anchor drops only its own signature
+            // One unreadable anchor drops only its own signature.
             let leads_back = match self.resolve_match(s.anchor, s.resolve) {
                 Ok(to) => to == addr,
                 Err(e) if e.is_fatal() => return Err(e),
@@ -289,26 +312,30 @@ impl Process {
     }
 }
 
-/// The reference to `target` that `insn` makes, if any.
+/// Returns the reference to `target` that `insn` makes, if any.
 fn reference(
     insn: &Instruction,
-    co: &ConstantOffsets,
+    co: ConstantOffsets,
     target: usize,
     bitness: u32,
 ) -> Option<CodeRef> {
-    let at = |field, rip| CodeRef {
+    let at = |resolve| CodeRef {
         insn: insn.ip() as usize,
-        len: insn.len(),
-        field,
-        rip,
+        resolve,
     };
+    let abs = |field| at(Resolve::Abs { field });
     if bitness == 64 {
         let rip =
             insn.is_ip_rel_memory_operand() && insn.ip_rel_memory_address() as usize == target;
-        return (rip && co.has_displacement()).then(|| at(co.displacement_offset(), true));
+        return (rip && co.has_displacement()).then(|| {
+            at(Resolve::Rip {
+                field: co.displacement_offset(),
+                len: insn.len(),
+            })
+        });
     }
     if absolute_address(insn) == Some(target) && co.has_displacement() {
-        return Some(at(co.displacement_offset(), false));
+        return Some(abs(co.displacement_offset()));
     }
     let imm = (0..insn.op_count()).any(|i| {
         matches!(
@@ -316,13 +343,15 @@ fn reference(
             OpKind::Immediate32 | OpKind::Immediate32to64
         ) && insn.immediate(i) as usize == target
     });
-    (imm && co.immediate_size() == 4).then(|| at(co.immediate_offset(), false))
+    (imm && co.immediate_size() == 4).then(|| abs(co.immediate_offset()))
 }
 
-/// `bytes` of one instruction with its displacement, its branch offset and any immediate that points into a module as wildcards.
+/// Returns the `bytes` of one instruction with its address-bearing bytes as wildcards.
+///
+/// Those are its displacement, its branch offset and any immediate that points into a module.
 pub(crate) fn mask(
     insn: &Instruction,
-    co: &ConstantOffsets,
+    co: ConstantOffsets,
     bytes: &[u8],
     mods: &[Module],
 ) -> Vec<Option<u8>> {
@@ -337,7 +366,7 @@ pub(crate) fn mask(
             insn.op0_kind(),
             OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
         );
-        // an absolute address changes when base relocation loads the module elsewhere
+        // An absolute address changes when base relocation loads the module elsewhere.
         let mut value = [0u8; 8];
         value[..size].copy_from_slice(&bytes[off..off + size]);
         let value = u64::from_le_bytes(value) as usize;

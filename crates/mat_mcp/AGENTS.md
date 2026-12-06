@@ -12,7 +12,8 @@ Anything that touches the target process goes through the library.
 
 ## Protocol
 
-Messages are JSON-RPC 2.0, one per line with no embedded newlines; stdout carries only MCP messages and logs go to stderr.
+Messages are JSON-RPC 2.0, one per line with no embedded newlines.
+Stdout carries only MCP messages and logs go to stderr.
 The server exits when stdin closes.
 It serves two protocol eras, as the 2026-07-28 spec allows:
 
@@ -65,7 +66,8 @@ The cap limits what a call returns, not what it reads, so `make_signature` and `
 The scan lives in memory, like the CLI's session file: the current step and five to undo, each a candidate list or a snapshot file.
 `filter` borrows the current step's list, so steps are never copied, and a snapshot becomes a list once at most 100 000 candidates are left.
 A filter refuses a process whose start time changed, because a new process reused the pid.
-Snapshots live in a temp dir only the user can read, one per search; a snapshot file is deleted when its step leaves the history, and the dir when the server exits.
+Snapshots live in a temp dir only the user can read, one per search.
+A snapshot file is deleted when its step leaves the history, and the dir when the server exits.
 
 ## Tests
 

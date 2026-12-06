@@ -1,25 +1,38 @@
+//! Value types, values and the conditions scans and filters test them with.
+
 use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, ParseError, Result};
 
 /// The type read at each address, in native byte order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ValueType {
+    /// A signed 8-bit integer.
     I8,
+    /// A signed 16-bit integer.
     I16,
+    /// A signed 32-bit integer.
     I32,
+    /// A signed 64-bit integer.
     I64,
+    /// An unsigned 8-bit integer.
     U8,
+    /// An unsigned 16-bit integer.
     U16,
+    /// An unsigned 32-bit integer.
     U32,
+    /// An unsigned 64-bit integer.
     U64,
+    /// A 32-bit float.
     F32,
+    /// A 64-bit float.
     F64,
 }
 
 impl ValueType {
+    /// Every value type, integers first.
     pub const ALL: [ValueType; 10] = [
         ValueType::I8,
         ValueType::I16,
@@ -33,6 +46,7 @@ impl ValueType {
         ValueType::F64,
     ];
 
+    /// Returns the size in bytes.
     pub fn size(self) -> usize {
         match self {
             ValueType::I8 | ValueType::U8 => 1,
@@ -42,6 +56,7 @@ impl ValueType {
         }
     }
 
+    /// Returns the Rust name, such as `f32`.
     pub fn name(self) -> &'static str {
         match self {
             ValueType::I8 => "i8",
@@ -57,34 +72,40 @@ impl ValueType {
         }
     }
 
+    /// Returns whether this is `f32` or `f64`.
     pub fn is_float(self) -> bool {
         matches!(self, ValueType::F32 | ValueType::F64)
     }
 
+    /// Decodes a value of this type from the start of `b`, in native byte order.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `b` is shorter than [`ValueType::size`].
     pub fn decode(self, b: &[u8]) -> Value {
-        fn arr<const N: usize>(b: &[u8]) -> [u8; N] {
-            b[..N].try_into().unwrap()
-        }
+        use bytemuck::pod_read_unaligned as at;
+        let b = &b[..self.size()];
         match self {
-            ValueType::I8 => Value::I8(b[0] as i8),
-            ValueType::I16 => Value::I16(i16::from_ne_bytes(arr(b))),
-            ValueType::I32 => Value::I32(i32::from_ne_bytes(arr(b))),
-            ValueType::I64 => Value::I64(i64::from_ne_bytes(arr(b))),
-            ValueType::U8 => Value::U8(b[0]),
-            ValueType::U16 => Value::U16(u16::from_ne_bytes(arr(b))),
-            ValueType::U32 => Value::U32(u32::from_ne_bytes(arr(b))),
-            ValueType::U64 => Value::U64(u64::from_ne_bytes(arr(b))),
-            ValueType::F32 => Value::F32(f32::from_ne_bytes(arr(b))),
-            ValueType::F64 => Value::F64(f64::from_ne_bytes(arr(b))),
+            ValueType::I8 => Value::I8(at(b)),
+            ValueType::I16 => Value::I16(at(b)),
+            ValueType::I32 => Value::I32(at(b)),
+            ValueType::I64 => Value::I64(at(b)),
+            ValueType::U8 => Value::U8(at(b)),
+            ValueType::U16 => Value::U16(at(b)),
+            ValueType::U32 => Value::U32(at(b)),
+            ValueType::U64 => Value::U64(at(b)),
+            ValueType::F32 => Value::F32(at(b)),
+            ValueType::F64 => Value::F64(at(b)),
         }
     }
 
-    /// Parses decimal, `0x` hex, or negative integers.
-    pub fn parse(self, s: &str) -> Result<Value> {
-        let bad = |reason: String| Error::Parse {
-            input: s.to_owned(),
-            reason,
-        };
+    /// Parses a value of this type from decimal, `0x` hex, or negative integers.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParseError`] for text that is not a number or does not fit this type.
+    pub fn parse(self, s: &str) -> Result<Value, ParseError> {
+        let bad = |reason: String| ParseError::new(s, reason);
         let not = |e: std::num::ParseFloatError| bad(format!("not a {}: {e}", self.name()));
         match self {
             ValueType::F32 => return Ok(Value::F32(s.parse().map_err(not)?)),
@@ -114,14 +135,20 @@ impl ValueType {
             ValueType::U16 => Value::U16(v.try_into().map_err(|_| out())?),
             ValueType::U32 => Value::U32(v.try_into().map_err(|_| out())?),
             ValueType::U64 => Value::U64(v.try_into().map_err(|_| out())?),
-            ValueType::F32 | ValueType::F64 => unreachable!(),
+            ValueType::F32 | ValueType::F64 => unreachable!("floats returned above"),
         })
     }
 }
 
 impl ValueType {
-    /// [`ValueType::parse`], but a negative integer wraps for unsigned types, as subtraction does, so a delta of -1 works for a u8.
-    pub fn parse_wrapping(self, s: &str) -> Result<Value> {
+    /// Parses as [`ValueType::parse`] does, but a negative integer wraps for unsigned types.
+    ///
+    /// Wrapping matches subtraction, so a delta of -1 works for a u8.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`ValueType::parse`] does.
+    pub fn parse_wrapping(self, s: &str) -> Result<Value, ParseError> {
         self.parse(s).or_else(|e| {
             let neg: i128 = s.parse().map_err(|_| e)?;
             let bits = (neg as u64) & (u64::MAX >> (64 - 8 * self.size()));
@@ -131,14 +158,16 @@ impl ValueType {
 }
 
 impl FromStr for ValueType {
-    type Err = Error;
-    fn from_str(s: &str) -> Result<Self> {
+    type Err = ParseError;
+    fn from_str(s: &str) -> Result<Self, ParseError> {
         ValueType::ALL
             .into_iter()
             .find(|t| t.name().eq_ignore_ascii_case(s))
-            .ok_or_else(|| Error::Parse {
-                input: s.to_owned(),
-                reason: "expected i8, i16, i32, i64, u8, u16, u32, u64, f32 or f64".into(),
+            .ok_or_else(|| {
+                ParseError::new(
+                    s,
+                    "expected i8, i16, i32, i64, u8, u16, u32, u64, f32 or f64",
+                )
             })
     }
 }
@@ -149,21 +178,34 @@ impl fmt::Display for ValueType {
     }
 }
 
+/// A value of one [`ValueType`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Value {
+    /// A signed 8-bit integer.
     I8(i8),
+    /// A signed 16-bit integer.
     I16(i16),
+    /// A signed 32-bit integer.
     I32(i32),
+    /// A signed 64-bit integer.
     I64(i64),
+    /// An unsigned 8-bit integer.
     U8(u8),
+    /// An unsigned 16-bit integer.
     U16(u16),
+    /// An unsigned 32-bit integer.
     U32(u32),
+    /// An unsigned 64-bit integer.
     U64(u64),
+    /// A 32-bit float.
     F32(f32),
+    /// A 64-bit float.
     F64(f64),
 }
 
-/// Widened for comparison. Every integer fits an i128.
+/// A value widened for comparison.
+///
+/// Every integer fits an i128.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Num {
     Int(i128),
@@ -171,6 +213,7 @@ enum Num {
 }
 
 impl Value {
+    /// Returns the value's type.
     pub fn ty(self) -> ValueType {
         match self {
             Value::I8(_) => ValueType::I8,
@@ -186,6 +229,7 @@ impl Value {
         }
     }
 
+    /// Returns the value's bytes in native byte order.
     pub fn to_bytes(self) -> Vec<u8> {
         match self {
             Value::I8(v) => v.to_ne_bytes().to_vec(),
@@ -216,7 +260,7 @@ impl Value {
         }
     }
 
-    /// Bitwise equality, so NaN equals itself and 0.0 differs from -0.0.
+    /// Returns bitwise equality, so NaN equals itself and 0.0 differs from -0.0.
     fn same_bits(self, other: Value) -> bool {
         self.to_bytes() == other.to_bytes()
     }
@@ -237,39 +281,55 @@ impl fmt::Display for Value {
             Value::U16(v) => v.fmt(f),
             Value::U32(v) => v.fmt(f),
             Value::U64(v) => v.fmt(f),
-            Value::F32(v) => v.fmt(f), // Display round-trips exactly
+            // Display round-trips exactly.
+            Value::F32(v) => v.fmt(f),
             Value::F64(v) => v.fmt(f),
         }
     }
 }
 
+/// How far a float delta may stray, relative to the delta or to 1, whichever is larger.
+// Float sums round, so an exact compare would miss most real changes, and 0.01% still tells close values apart.
+const DELTA_TOLERANCE: f64 = 1e-4;
+
 /// A condition on a candidate's previous and current value.
 #[derive(Clone, Copy, Debug)]
 pub enum Cond {
-    /// Value now equals this numerically (NaN never matches)
+    /// Value now equals this numerically (NaN never matches).
     Eq(Value),
-    /// Value is now in [min, max]
-    Range { min: Value, max: Value },
-    /// Value now differs from this numerically
+    /// Value is now in [min, max].
+    Range {
+        /// The lowest value that matches.
+        min: Value,
+        /// The highest value that matches.
+        max: Value,
+    },
+    /// Value now differs from this numerically.
     Ne(Value),
-    /// Value is now larger than this
+    /// Value is now larger than this.
     Gt(Value),
-    /// Value is now smaller than this
+    /// Value is now smaller than this.
     Lt(Value),
-    /// Value's bits differ from the last scan/filter
+    /// Value's bits differ from the last scan/filter.
     Changed,
-    /// Value's bits are the same as at the last scan/filter
+    /// Value's bits are the same as at the last scan/filter.
     Unchanged,
-    /// Value is larger than at the last scan/filter
+    /// Value is larger than at the last scan/filter.
     Increased,
-    /// Value is smaller than at the last scan/filter
+    /// Value is smaller than at the last scan/filter.
     Decreased,
-    /// Value is the last value plus this, wrapping for integers. Floats match within 0.01%
+    /// Value is the last value plus this, wrapping for integers.
+    ///
+    /// Floats match within 0.01%.
     Delta(Value),
 }
 
 impl Cond {
-    /// `Eq` on `value`, or with a `tolerance` a range around it, which only floats allow.
+    /// Builds `Eq` on `value`, or with a `tolerance` a range around it, which only floats allow.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Parse`] for a bad value and [`Error::Invalid`] for a tolerance on an integer type.
     pub fn near(ty: ValueType, value: &str, tolerance: Option<f64>) -> Result<Cond> {
         let v = ty.parse(value)?;
         let Some(t) = tolerance else {
@@ -280,17 +340,16 @@ impl Cond {
                 "a tolerance only applies to f32 and f64, not {ty}"
             )));
         }
-        let x: f64 = value.parse().map_err(|e| Error::Parse {
-            input: value.to_owned(),
-            reason: format!("{e}"),
-        })?;
+        let x: f64 = value
+            .parse()
+            .map_err(|e| ParseError::new(value, format!("{e}")))?;
         Ok(Cond::Range {
             min: ty.parse(&(x - t).to_string())?,
             max: ty.parse(&(x + t).to_string())?,
         })
     }
 
-    /// Whether the condition needs a previous value.
+    /// Returns whether the condition needs a previous value.
     pub fn needs_old(&self) -> bool {
         !matches!(
             self,
@@ -299,6 +358,10 @@ impl Cond {
     }
 
     /// Checks value types and that a range is not empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for a value of another type, a NaN bound or an empty range.
     pub fn validate(&self, ty: ValueType) -> Result<()> {
         let check = |v: &Value| {
             if v.ty() == ty {
@@ -313,7 +376,8 @@ impl Cond {
                 check(v)?;
                 match v.partial_cmp_num(*v) {
                     Some(_) => Ok(()),
-                    None => Err(Error::Invalid(format!("{v} can't be compared"))), // NaN
+                    // Only NaN fails to compare.
+                    None => Err(Error::Invalid(format!("{v} can't be compared"))),
                 }
             }
             Cond::Range { min, max } => {
@@ -321,13 +385,16 @@ impl Cond {
                 check(max)?;
                 match min.partial_cmp_num(*max) {
                     Some(Ordering::Less | Ordering::Equal) => Ok(()),
-                    _ => Err(Error::Invalid(format!("empty range [{min}, {max}]"))), // also NaN
+                    // A NaN bound also lands here.
+                    _ => Err(Error::Invalid(format!("empty range [{min}, {max}]"))),
                 }
             }
             _ => Ok(()),
         }
     }
 
+    /// Returns whether `new` meets the condition.
+    ///
     /// `old` is only used when [`Cond::needs_old`].
     pub fn matches(&self, old: Option<Value>, new: Value) -> bool {
         let ord = |o: Value| new.partial_cmp_num(o);
@@ -346,11 +413,11 @@ impl Cond {
             (Cond::Decreased, Some(o)) => ord(o) == Some(Ordering::Less),
             (Cond::Delta(d), Some(o)) => match (new.num(), o.num(), d.num()) {
                 (Num::Int(n), Num::Int(o), Num::Int(d)) => {
-                    // modulo the type's width, so u8 255 means minus one
+                    // Modulo the type's width, so u8 255 means minus one.
                     (n - o - d).rem_euclid(1i128 << (8 * new.ty().size())) == 0
                 }
                 (Num::Float(n), Num::Float(o), Num::Float(d)) => {
-                    ((n - o) - d).abs() <= d.abs().max(1.0) * 1e-4
+                    ((n - o) - d).abs() <= d.abs().max(1.0) * DELTA_TOLERANCE
                 }
                 _ => false,
             },
@@ -377,7 +444,7 @@ mod tests {
         }
         assert_eq!(ValueType::I16.parse("-0x10").unwrap(), Value::I16(-16));
         assert!(ValueType::U8.parse("256").is_err());
-        // parsed as f32 directly, so the shortest text of an f32 reads back as that f32
+        // Parsed as f32 directly, so the shortest text of an f32 reads back as that f32.
         for x in [0.1f32, 16777217.0, f32::MIN_POSITIVE, 3.4028235e38] {
             assert_eq!(ValueType::F32.parse(&x.to_string()).unwrap(), Value::F32(x));
         }
@@ -391,7 +458,8 @@ mod tests {
         assert!(!Cond::Delta(Value::U8(1)).matches(Some(Value::U8(5)), Value::U8(4)));
         assert!(Cond::Delta(Value::F32(0.1)).matches(Some(Value::F32(1.0)), Value::F32(1.1)));
         let nan = Value::F32(f32::NAN);
-        assert!(Cond::Unchanged.matches(Some(nan), nan)); // bitwise, so NaN == NaN here
+        // Bitwise, so NaN equals NaN here.
+        assert!(Cond::Unchanged.matches(Some(nan), nan));
         assert!(!Cond::Eq(nan).matches(None, nan));
         let range = |a, b| Cond::Range { min: a, max: b };
         assert!(range(two, one).validate(ValueType::I32).is_err());
