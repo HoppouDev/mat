@@ -226,6 +226,8 @@ dependencies = [
  "iced-x86",
  "nix",
  "procfs",
+ "serde",
+ "serde_json",
  "thiserror",
  "tracing",
  "windows-sys",

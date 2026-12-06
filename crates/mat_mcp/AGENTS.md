@@ -59,7 +59,7 @@ When a call carries `_meta.progressToken`, the server sends `notifications/progr
 Every tool is annotated `readOnlyHint: true` and `openWorldHint: false`.
 The cap limits what a call returns, not what it reads, so `make_signature` and `find_code_refs` still sweep whole modules, with progress and cancel like scans.
 `make_signature` returns only signatures the library verified, each with the `rip` or `abs` that `find` needs to resolve the address again after a restart or rebuild.
-`mat_mcp` enables the library's `disasm` feature explicitly, and on non-x86 hosts these three tools return the library's `Unsupported` error.
+`mat_mcp` enables the library's `disasm` and `serde` features explicitly, and on non-x86 hosts these three tools return the library's `Unsupported` error.
 
 ## Search
 

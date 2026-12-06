@@ -9,12 +9,18 @@ license.workspace = true
 default = ["disasm"]
 # x86 and x86-64 disassembly and signature generation
 disasm = ["dep:iced-x86"]
+# `serde::Serialize` for values, as JSON numbers where they fit
+serde = ["dep:serde"]
 
 [dependencies]
 bytemuck.workspace = true
 iced-x86 = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix.workspace = true

@@ -15,7 +15,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
-mat = { workspace = true, features = ["disasm"] }
+mat = { workspace = true, features = ["disasm", "serde"] }
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

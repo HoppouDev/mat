@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
-use mat::{Progress, Value};
+use mat::{Progress, Value, hex};
 use serde_json::{Value as Json, json};
 
 use crate::commands::Format;
@@ -19,11 +19,6 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 
 /// Bytes per hex-dump row.
 const ROW: usize = 16;
-
-/// Formats an address as `0x` hex.
-pub(crate) fn hex(addr: usize) -> String {
-    format!("{addr:#x}")
-}
 
 /// Returns whether byte `i` lies in one of the readable `runs`.
 pub(crate) fn readable(runs: &[(usize, usize)], i: usize) -> bool {
@@ -58,11 +53,6 @@ pub(crate) fn joined(vals: &[Value]) -> String {
     vals.join("  ")
 }
 
-/// Returns a JSON number where it fits, else a string such as `NaN` or `inf`.
-pub(crate) fn value_json(v: &Value) -> Json {
-    serde_json::from_str(&v.to_string()).unwrap_or_else(|_| json!(v.to_string()))
-}
-
 /// Prints `v` as indented JSON.
 pub(crate) fn print_json(v: &Json) {
     println!("{v:#}");
@@ -95,7 +85,7 @@ pub(crate) fn report(s: &Session, path: &Path, format: Format) -> anyhow::Result
     if format == Format::Json {
         let cands: Vec<Json> = shown
             .iter()
-            .map(|(a, v)| json!({"address": hex(*a), "value": value_json(v)}))
+            .map(|(a, v)| json!({"address": hex(*a), "value": v}))
             .collect();
         print_json(&json!({
             "pid": s.pid, "type": s.ty.name(), "count": count,
@@ -115,17 +105,4 @@ pub(crate) fn report(s: &Session, path: &Path, format: Format) -> anyhow::Result
         tracing::info!("{count} {} {kind} in {}", s.ty, path.display());
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn values_become_json_numbers_where_they_can() {
-        assert_eq!(value_json(&Value::I64(-5)), json!(-5));
-        assert_eq!(value_json(&Value::U64(u64::MAX)), json!(u64::MAX));
-        assert_eq!(value_json(&Value::F32(1.5)), json!(1.5));
-        assert_eq!(value_json(&Value::F32(f32::NAN)), json!("NaN"));
-    }
 }

@@ -203,6 +203,33 @@ pub enum Value {
     F64(f64),
 }
 
+/// Serializes integers and finite floats as numbers, and NaN and infinities as strings such as `NaN`.
+///
+/// A float is written as its shortest decimal, so an `f32` such as 0.1 stays 0.1.
+#[cfg(feature = "serde")]
+impl serde::Serialize for Value {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            Value::I8(v) => s.serialize_i8(v),
+            Value::I16(v) => s.serialize_i16(v),
+            Value::I32(v) => s.serialize_i32(v),
+            Value::I64(v) => s.serialize_i64(v),
+            Value::U8(v) => s.serialize_u8(v),
+            Value::U16(v) => s.serialize_u16(v),
+            Value::U32(v) => s.serialize_u32(v),
+            Value::U64(v) => s.serialize_u64(v),
+            Value::F32(_) | Value::F64(_) => {
+                let text = self.to_string();
+                // Parsing the shortest decimal fails only for NaN and infinities.
+                match text.parse::<f64>() {
+                    Ok(x) if x.is_finite() => s.serialize_f64(x),
+                    _ => s.serialize_str(&text),
+                }
+            }
+        }
+    }
+}
+
 /// A value widened for comparison.
 ///
 /// Every integer fits an i128.
@@ -482,5 +509,17 @@ mod tests {
         assert!(Cond::Ne(nan).validate(ValueType::F32).is_err());
         assert!(Cond::Gt(Value::F32(1.0)).validate(ValueType::F32).is_ok());
         assert!(!Cond::Gt(Value::F32(1.0)).matches(None, nan));
+    }
+
+    #[test]
+    #[cfg(feature = "serde")]
+    fn values_serialize_as_json_numbers_where_they_can() {
+        use serde_json::{json, to_value};
+        assert_eq!(to_value(Value::I64(-5)).unwrap(), json!(-5));
+        assert_eq!(to_value(Value::U64(u64::MAX)).unwrap(), json!(u64::MAX));
+        assert_eq!(to_value(Value::F32(1.5)).unwrap(), json!(1.5));
+        assert_eq!(to_value(Value::F32(0.1)).unwrap(), json!(0.1));
+        assert_eq!(to_value(Value::F32(f32::NAN)).unwrap(), json!("NaN"));
+        assert_eq!(to_value(Value::F64(f64::INFINITY)).unwrap(), json!("inf"));
     }
 }

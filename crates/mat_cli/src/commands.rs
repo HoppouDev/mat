@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use clap::CommandFactory;
 use mat::{
-    Expr, Guess, Process, PtrScanOptions, Resolve, SNAPSHOT_LIST_MAX, ScanOptions, Scope,
+    Expr, Guess, Process, PtrScanOptions, Resolve, SNAPSHOT_LIST_MAX, ScanOptions, Scope, hex,
     module_label,
 };
 use serde_json::{Value as Json, json};
@@ -18,9 +18,7 @@ use crate::args::{
     OffsetArgs, PsArgs, PtrscanArgs, ReadArgs, RefsArgs, ResolveArgs, ScanCmd, SessionArgs,
     SigArgs, Target, TargetArgs, WatchArgs, WriteArgs, shell_word,
 };
-use crate::output::{
-    SHOW, hex, hexdump, joined, print_json, readable, report, value_json, with_progress,
-};
+use crate::output::{SHOW, hexdump, joined, print_json, readable, report, with_progress};
 use crate::session::{self, Session, new_snapshot_path, push_history, with_suffix};
 
 /// How results are printed.
@@ -135,7 +133,6 @@ pub(crate) fn read(ctx: &Ctx, a: &ReadArgs) -> anyhow::Result<()> {
         Some(ty) => {
             let vals = p.read_array(at, ty, a.count.unwrap_or(1))?;
             if ctx.json() {
-                let vals: Vec<Json> = vals.iter().map(value_json).collect();
                 print_json(&json!({"address": hex(at), "type": ty.name(), "values": vals}));
             } else {
                 println!("{}", joined(&vals));
@@ -239,7 +236,7 @@ pub(crate) fn write(ctx: &Ctx, a: &WriteArgs) -> anyhow::Result<()> {
     let old = p.read_value(at, ty)?;
     p.write_bytes(at, &new.to_bytes())?;
     if ctx.json() {
-        print_json(&json!({"address": hex(at), "old": value_json(&old), "new": value_json(&new)}));
+        print_json(&json!({"address": hex(at), "old": old, "new": new}));
     } else {
         println!("{at:#014x} {old} -> {new}");
     }
@@ -495,7 +492,7 @@ pub(crate) fn watch(ctx: &Ctx, a: &WatchArgs) -> anyhow::Result<()> {
                 let rows: Vec<Json> = (exprs.iter().zip(&cells))
                     .map(|(e, c)| match c {
                         Ok(vals) => json!({"address": e.to_string(),
-                                           "values": vals.iter().map(value_json).collect::<Vec<_>>()}),
+                                           "values": vals}),
                         Err(err) => json!({"address": e.to_string(), "error": err}),
                     })
                     .collect();
@@ -623,7 +620,6 @@ pub(crate) fn resolve(ctx: &Ctx, a: &ResolveArgs) -> anyhow::Result<()> {
     let path: Vec<usize> = resolved.reads.into_iter().chain([at]).collect();
     let vals = p.read_array(at, a.r#type, a.count)?;
     if ctx.json() {
-        let vals: Vec<Json> = vals.iter().map(value_json).collect();
         let path: Vec<String> = path.iter().map(|&a| hex(a)).collect();
         print_json(&json!({"path": path, "address": hex(at), "values": vals}));
     } else {
