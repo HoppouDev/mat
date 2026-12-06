@@ -8,11 +8,15 @@ All memory reading, writing, scanning, filtering, module and pointer-chain logic
 It has no clap, no file formats other than the dump and no printing, and it logs with `tracing`.
 Everything goes through a `Process` value (`Process::open(pid)` or `Process::find(name)`), which holds only plain values (pid, pointer width, start time) and no OS handle between calls.
 A `Pid` is always positive, `Pid::current` is this process's own, and `Pid::from_target` reads a target given as text, which is a pid when it is a number and a process name otherwise.
-The platform calls live in `src/linux.rs` and `src/windows.rs`, which provide the same few functions (`regions`, `regions_in`, `read`, `read_batch`, `write`, `fatal`, `start_time`, `exe_name`, `processes`).
+The platform calls live in `src/linux.rs` and `src/windows.rs`, which provide the same few functions (`regions`, `regions_in`, `read`, `read_batch`, `write`, `patch`, `fatal`, `start_time`, `exe_name`, `processes`).
 Everything else is shared: `lib.rs` (`Process`, regions, modules), `expr.rs` (address expressions), `value.rs` (value types and conditions), `scan.rs`, `pattern.rs`, `snapshot.rs` (unknown-value scans), `ptrscan.rs`, `dump.rs`, `progress.rs`, `procs.rs` (process list and `find`), `inspect.rs` (slot guesses), `disasm.rs` (x86 decoding), `signature.rs` (signature generation), `image.rs` (ELF/PE headers) and `error.rs`.
-Writing happens only in `Process::write_bytes` and `Process::write`, which goes through `write_bytes`.
+Writing happens only in `Process::write_bytes`, `Process::write`, which goes through `write_bytes`, and `Process::patch_bytes`.
 `write_bytes` checks `/proc/<pid>/maps` (or `VirtualQueryEx` on Windows) so that the whole range is already mapped writable before calling `process_vm_writev` (or `WriteProcessMemory`).
 On Windows that check is what keeps `WriteProcessMemory` from changing page protections itself.
+`patch_bytes` is Linux only and also writes into read-only memory, through `/proc/<pid>/mem`, which it opens write-only and closes before returning.
+It first checks `/proc/<pid>/maps` the same way and refuses a gap, a shared mapping (`Error::Shared`) or a guard page (`Error::Inaccessible`), so it writes only into private mappings, where the kernel gives the target its own copy of each page.
+On Windows it returns `Error::Unsupported`, since the Windows hard rules allow no such write.
+`Region::shared` comes from the `s` or `p` in `/proc/<pid>/maps` and is always false on Windows.
 
 ## Typed reads and writes
 

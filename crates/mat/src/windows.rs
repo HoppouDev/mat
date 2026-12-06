@@ -153,6 +153,7 @@ fn query(pid: Pid, from: usize, until: usize, names: Names) -> Result<Vec<Region
                 readable: p & READABLE != 0,
                 writable: p & WRITABLE != 0,
                 executable: p & EXECUTABLE != 0,
+                shared: false,
                 name: file
                     .as_ref()
                     .map_or_else(String::new, |p| p.display().to_string()),
@@ -207,6 +208,11 @@ pub(crate) fn write(pid: Pid, addr: usize, data: &[u8]) -> io::Result<usize> {
         return Err(io::Error::last_os_error());
     }
     Ok(n)
+}
+
+/// Fails, because the Windows hard rules allow no write into read-only memory.
+pub(crate) fn patch(_pid: Pid, _addr: usize, _data: &[u8]) -> Result<usize> {
+    Err(Error::Unsupported("patching read-only memory"))
 }
 
 /// Returns whether `e` puts the whole process out of reach.

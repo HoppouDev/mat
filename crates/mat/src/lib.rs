@@ -78,6 +78,8 @@ pub struct Region {
     pub writable: bool,
     /// Whether the pages can run code.
     pub executable: bool,
+    /// Whether the mapping is shared with other processes or a file, so writes reach them too.
+    pub shared: bool,
     /// The mapped file, which only modules have.
     pub path: Option<PathBuf>,
     /// The path, or a kind such as `Heap` on Linux.
@@ -132,6 +134,14 @@ fn file_name(path: &std::path::Path) -> String {
 /// Formats an address as `0x` hex.
 pub fn hex(addr: usize) -> String {
     format!("{addr:#x}")
+}
+
+/// Fails unless a write at `addr` wrote all `want` bytes.
+fn all_written(addr: usize, done: usize, want: usize) -> Result<()> {
+    if done != want {
+        return Err(Error::ShortWrite { addr, done, want });
+    }
+    Ok(())
 }
 
 /// Decodes a native-endian pointer from a 4 or 8 byte slot.
@@ -436,34 +446,65 @@ impl Process {
     ///
     /// Returns [`Error::NotWritable`] or [`Error::NotMapped`] when part of the range is not writable, and [`Error::ShortWrite`] when the target unmapped it meanwhile.
     pub fn write_bytes(&self, addr: usize, data: &[u8]) -> Result<()> {
+        self.check_range(addr, data.len(), |r| match r.writable {
+            true => Ok(()),
+            false => Err(Error::NotWritable {
+                start: r.start,
+                end: r.end,
+            }),
+        })?;
+        let done = sys::write(self.pid, addr, data).map_err(|e| self.os_error(addr, e))?;
+        all_written(addr, done, data.len())
+    }
+
+    /// Writes `data` at `addr` even where the pages are read-only, such as a module's code.
+    ///
+    /// The write goes through `/proc/<pid>/mem`, where the kernel forces it into each page without changing its protection.
+    /// In a private mapping the kernel gives the target its own copy of each page written, so a module's file stays untouched.
+    /// The target keeps running meanwhile, so patch whole instructions and expect the target to run them while they change.
+    /// Use [`Process::write_bytes`] for data, which refuses read-only memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Shared`] for a shared mapping, whose writes could reach a file or another process, [`Error::Inaccessible`] for a guard page, [`Error::NotMapped`] for a gap in the range, and [`Error::ShortWrite`] when the target unmapped it meanwhile.
+    /// Returns [`Error::Unsupported`] on Windows, whose hard rules do not allow this write.
+    pub fn patch_bytes(&self, addr: usize, data: &[u8]) -> Result<()> {
+        self.check_range(addr, data.len(), |r| {
+            let (start, end) = (r.start, r.end);
+            if r.shared {
+                return Err(Error::Shared { start, end });
+            }
+            if !r.readable && !r.writable {
+                return Err(Error::Inaccessible { start, end });
+            }
+            Ok(())
+        })?;
+        let done = sys::patch(self.pid, addr, data)?;
+        all_written(addr, done, data.len())
+    }
+
+    /// Fails unless every region under `len` bytes at `addr` passes `check` and no gap breaks the range.
+    fn check_range(
+        &self,
+        addr: usize,
+        len: usize,
+        check: impl Fn(&Region) -> Result<()>,
+    ) -> Result<()> {
         let end = addr
-            .checked_add(data.len())
-            .ok_or_else(|| Error::Overflow(format!("{addr:#x} + {} bytes", data.len())))?;
+            .checked_add(len)
+            .ok_or_else(|| Error::Overflow(format!("{addr:#x} + {len} bytes")))?;
         let mut covered = addr;
         for r in sys::regions_in(self.pid, addr, end)? {
             if r.start <= covered && covered < r.end {
-                if !r.writable {
-                    return Err(Error::NotWritable {
-                        start: r.start,
-                        end: r.end,
-                    });
-                }
+                check(&r)?;
                 covered = r.end;
             }
             if covered >= end {
                 break;
             }
         }
-        if covered < end && !data.is_empty() {
+        if covered < end && len != 0 {
             return Err(Error::NotMapped { addr: covered });
-        }
-        let done = sys::write(self.pid, addr, data).map_err(|e| self.os_error(addr, e))?;
-        if done != data.len() {
-            return Err(Error::ShortWrite {
-                addr,
-                done,
-                want: data.len(),
-            });
         }
         Ok(())
     }

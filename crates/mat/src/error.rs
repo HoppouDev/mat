@@ -53,6 +53,22 @@ pub enum Error {
         /// The first unmapped address.
         addr: usize,
     },
+    /// A patch would touch a mapping shared with other processes or a file.
+    #[error("{start:#x}-{end:#x} is a shared mapping")]
+    Shared {
+        /// The region's first address.
+        start: usize,
+        /// The address one past the region.
+        end: usize,
+    },
+    /// A patch would touch a guard page or other memory that is neither readable nor writable.
+    #[error("{start:#x}-{end:#x} is neither readable nor writable")]
+    Inaccessible {
+        /// The region's first address.
+        start: usize,
+        /// The address one past the region.
+        end: usize,
+    },
     /// The target unmapped memory between the check and the write.
     #[error("short write at {addr:#x}: {done} of {want} bytes written")]
     ShortWrite {

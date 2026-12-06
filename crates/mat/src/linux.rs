@@ -1,6 +1,8 @@
 //! Linux backend, which reads `/proc` and calls `process_vm_readv` and `process_vm_writev`.
 
+use std::fs::OpenOptions;
 use std::io::{self, IoSlice, IoSliceMut};
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use nix::errno::Errno;
@@ -36,6 +38,7 @@ pub(crate) fn regions(pid: Pid) -> Result<Vec<Region>> {
             readable: m.perms.contains(MMPermissions::READ),
             writable: m.perms.contains(MMPermissions::WRITE),
             executable: m.perms.contains(MMPermissions::EXECUTE),
+            shared: m.perms.contains(MMPermissions::SHARED),
             name: match &m.pathname {
                 MMapPath::Path(p) => p.display().to_string(),
                 other => format!("{other:?}"),
@@ -97,6 +100,23 @@ pub(crate) fn write(pid: Pid, addr: usize, data: &[u8]) -> io::Result<usize> {
             len: data.len(),
         }],
     )?)
+}
+
+/// Writes `data` at `addr` through `/proc/<pid>/mem`, even into read-only pages, and returns the bytes written.
+///
+/// Only `Process::patch_bytes` calls this, as hard rules 1 and 3 require.
+pub(crate) fn patch(pid: Pid, addr: usize, data: &[u8]) -> Result<usize> {
+    // Write-only, and dropped before returning, so no handle outlives the call.
+    let mem = OpenOptions::new()
+        .write(true)
+        .open(Path::new("/proc").join(pid.to_string()).join("mem"))
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => Error::Gone { pid },
+            io::ErrorKind::PermissionDenied => Error::Denied { pid },
+            _ => Error::Io(e),
+        })?;
+    mem.write_at(data, addr as u64)
+        .map_err(|e| Error::from_os(pid, addr, e))
 }
 
 /// Returns whether `e` puts the whole process out of reach.

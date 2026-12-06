@@ -863,6 +863,7 @@ fn reads_continue_past_a_hole_in_a_region() {
         readable: true,
         writable: true,
         executable: false,
+        shared: false,
         path: None,
         name: String::new(),
     };
@@ -1009,4 +1010,88 @@ fn describes_slots_by_their_guess() {
     let ptr = 0x1010u64.to_ne_bytes();
     let to = Guess::Pointer(0x1010);
     assert_eq!(to.describe(&ptr, &mods), "-> module.dll+0x10");
+}
+
+/// Maps one anonymous page in this process with `prot` and `flags` and returns its base.
+#[cfg(target_os = "linux")]
+fn one_page(prot: nix::sys::mman::ProtFlags, flags: nix::sys::mman::MapFlags) -> usize {
+    let page = std::num::NonZeroUsize::new(4096).unwrap();
+    // SAFETY: A new mapping in this process that no Rust reference points into.
+    let p = unsafe { nix::sys::mman::mmap_anonymous(None, page, prot, flags).unwrap() };
+    p.as_ptr() as usize
+}
+
+/// Maps one private read-only page in this process and returns its base.
+#[cfg(target_os = "linux")]
+fn read_only_page() -> usize {
+    use nix::sys::mman::{MapFlags, ProtFlags};
+    one_page(ProtFlags::PROT_READ, MapFlags::MAP_PRIVATE)
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn patches_read_only_memory() {
+    let p = me();
+    let base = read_only_page();
+    p.patch_bytes(base + 8, &[1, 2, 3, 4]).unwrap();
+    assert_eq!(p.read_bytes(base + 6, 8).unwrap(), [0, 0, 1, 2, 3, 4, 0, 0]);
+    // SAFETY: The page belongs to this test and stays mapped until the unmap below.
+    let seen = unsafe { std::ptr::read_volatile((base + 8) as *const [u8; 4]) };
+    assert_eq!(seen, [1, 2, 3, 4]);
+    // The kernel forces the write without changing the page's protection.
+    let regions = p.regions().unwrap();
+    let r = regions
+        .iter()
+        .find(|r| (r.start..r.end).contains(&base))
+        .unwrap();
+    assert!(r.readable && !r.writable && !r.shared);
+    unmap_pages(base, 4096);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn write_bytes_still_refuses_read_only_memory() {
+    let p = me();
+    let base = read_only_page();
+    let err = p.write_bytes(base, &[1]).unwrap_err();
+    assert!(matches!(err, Error::NotWritable { .. }), "{err}");
+    assert_eq!(p.read_bytes(base, 1).unwrap(), [0]);
+    unmap_pages(base, 4096);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn refuses_shared_mappings() {
+    use nix::sys::mman::{MapFlags, ProtFlags};
+    let p = me();
+    let base = one_page(ProtFlags::PROT_READ, MapFlags::MAP_SHARED);
+    let err = p.patch_bytes(base, &[1]).unwrap_err();
+    assert!(
+        matches!(err, Error::Shared { start, .. } if start == base),
+        "{err}"
+    );
+    assert_eq!(p.read_bytes(base, 1).unwrap(), [0]);
+    unmap_pages(base, 4096);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn refuses_inaccessible_memory() {
+    use nix::sys::mman::{MapFlags, ProtFlags};
+    let p = me();
+    let base = one_page(ProtFlags::PROT_NONE, MapFlags::MAP_PRIVATE);
+    let err = p.patch_bytes(base, &[1]).unwrap_err();
+    assert!(
+        matches!(err, Error::Inaccessible { start, .. } if start == base),
+        "{err}"
+    );
+    unmap_pages(base, 4096);
+}
+
+#[test]
+fn refuses_unmapped_memory() {
+    let p = me();
+    // A low address that is never mapped, since a freed page could be mapped again by another test's thread.
+    let err = p.patch_bytes(0x10, &[1, 2]).unwrap_err();
+    assert!(matches!(err, Error::NotMapped { addr: 0x10 }), "{err}");
 }
