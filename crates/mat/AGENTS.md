@@ -25,6 +25,12 @@ Reads need not be aligned and fail unless all `size_of::<T>()` bytes are readabl
 `filter` is built on it and borrows its candidates.
 `Process::read_runs` reads a range around unreadable pages and returns the readable runs with it, for views that show holes.
 
+## Output helpers
+
+`hex` formats an address as `0x` hex, and `module_label` as `module+0x10`.
+The optional `serde` feature implements `Serialize` for `Value`, as a number where it fits and as a string such as `NaN` otherwise.
+The CLI and the MCP server use these instead of their own copies.
+
 ## Errors
 
 Parsers return `mat::ParseError`, and everything else returns `mat::Error`, which wraps a `ParseError` in `Error::Parse`.

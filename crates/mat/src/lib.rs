@@ -127,6 +127,11 @@ fn file_name(path: &std::path::Path) -> String {
     base_name(&path.to_string_lossy()).to_owned()
 }
 
+/// Formats an address as `0x` hex, as labels and expressions print it.
+pub fn hex(addr: usize) -> String {
+    format!("{addr:#x}")
+}
+
 /// Decodes a native-endian pointer from a 4 or 8 byte slot.
 pub(crate) fn decode_ptr(slot: &[u8]) -> usize {
     match slot.len() {

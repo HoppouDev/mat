@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyhow::{Context, bail};
 use mat::{
     Cond, Expr, Guess, MAX_INSN_LEN, Module, Pattern, Process, Progress, PtrScanOptions, Resolve,
-    ScanOptions, Scope, Value, ValueType, module_label, parse_number,
+    ScanOptions, Scope, Value, ValueType, hex, module_label, parse_number,
 };
 use serde_json::{Value as Json, json};
 
@@ -407,16 +407,6 @@ fn capped(bytes: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Formats an address as `0x` hex.
-pub(crate) fn hex(a: usize) -> String {
-    format!("{a:#x}")
-}
-
-/// Returns a JSON number where it fits, else a string such as `NaN` or `inf`.
-pub(crate) fn value_json(v: &Value) -> Json {
-    serde_json::from_str(&v.to_string()).unwrap_or_else(|_| json!(v.to_string()))
-}
-
 /// Fails on errors that mean the whole process is out of reach, and returns the others as text.
 fn fatal(e: anyhow::Error) -> anyhow::Result<String> {
     match e.downcast_ref::<mat::Error>() {
@@ -507,9 +497,7 @@ fn read_values(args: &Json) -> anyhow::Result<Json> {
         let read = expr(e)
             .and_then(|x| Ok(p.resolve_cached(&mut mods, &x)?.addr))
             .and_then(|at| {
-                let vals: Vec<Json> = (p.read_array(at, ty, count)?.iter())
-                    .map(value_json)
-                    .collect();
+                let vals = p.read_array(at, ty, count)?;
                 Ok(json!({"address": e, "at": hex(at), "values": vals}))
             });
         rows.push(match read {
@@ -597,7 +585,7 @@ fn condition(args: &Json, ty: ValueType, stage: Stage) -> anyhow::Result<Option<
 /// Returns a scan step's count and first candidates.
 fn step_json(s: &Step) -> anyhow::Result<Json> {
     let shown: Vec<Json> = (s.cands.iter().take(PAGE_DEFAULT))
-        .map(|(a, v)| json!({"address": hex(*a), "value": value_json(v)}))
+        .map(|(a, v)| json!({"address": hex(*a), "value": v}))
         .collect();
     Ok(
         json!({"pid": s.pid, "type": s.ty.name(), "count": s.count()?,
@@ -618,9 +606,7 @@ fn scan_results(s: &Step, args: &Json) -> anyhow::Result<Json> {
     let addrs: Vec<usize> = rows.iter().map(|&(a, _)| a).collect();
     let now = s.open()?.read_values(&addrs, s.ty)?;
     let rows: Vec<Json> = (rows.iter().zip(now))
-        .map(|(&(a, saved), now)| {
-            json!({"address": hex(a), "saved": value_json(&saved), "now": now.as_ref().map(value_json)})
-        })
+        .map(|(&(a, saved), now)| json!({"address": hex(a), "saved": saved, "now": now}))
         .collect();
     Ok(json!({"count": s.cands.len(), "snapshot": false, "candidates": rows}))
 }
