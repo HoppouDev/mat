@@ -53,10 +53,12 @@ pub(crate) fn shell_word(s: &str) -> String {
 }
 
 impl FromStr for Target {
-    type Err = std::convert::Infallible;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(s.parse()
-            .map_or_else(|_| Target::Name(s.to_owned()), Target::Pid))
+    type Err = ParseError;
+    fn from_str(s: &str) -> Result<Self, ParseError> {
+        Ok(match Pid::from_target(s)? {
+            Some(pid) => Target::Pid(pid),
+            None => Target::Name(s.to_owned()),
+        })
     }
 }
 
@@ -536,7 +538,8 @@ mod tests {
             "4242".parse::<Target>().unwrap(),
             Target::Pid(Pid::new(4242).unwrap())
         );
-        assert_eq!("0".parse::<Target>().unwrap(), Target::Name("0".into()));
+        assert!("0".parse::<Target>().is_err());
+        assert!(Cli::try_parse_from(["mat", "maps", "0"]).is_err());
         assert_eq!(Target::Name("my app".into()).to_string(), "'my app'");
         let sig = Cli::try_parse_from(["mat", "sig", "1", "m.dll", "8B 05", "--abs", "2"]);
         let Cmd::Sig(sig) = sig.unwrap().cmd else {
