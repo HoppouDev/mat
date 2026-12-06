@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use clap::CommandFactory;
 use mat::{
-    Expr, Guess, Process, PtrScanOptions, Resolve, SNAPSHOT_LIST_MAX, ScanOptions, Scope, hex,
+    Expr, Guess, Pid, Process, PtrScanOptions, Resolve, SNAPSHOT_LIST_MAX, ScanOptions, Scope, hex,
     module_label,
 };
 use serde_json::{Value as Json, json};
@@ -53,7 +53,7 @@ impl Ctx {
     }
 
     /// Opens the process with `pid`.
-    fn open_pid(&self, pid: i32) -> anyhow::Result<Process> {
+    fn open_pid(&self, pid: Pid) -> anyhow::Result<Process> {
         self.open(&Target::Pid(pid))
     }
 }

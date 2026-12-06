@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
-use mat::{Cond, Expr, ParseError, Pattern, Resolve, ScanOptions, Scope, ValueType, parse_number};
+use mat::{
+    Cond, Expr, ParseError, Pattern, Pid, Resolve, ScanOptions, Scope, ValueType, parse_number,
+};
 
 /// The default session file.
 const CANDS: &str = "cands.txt";
@@ -29,7 +31,7 @@ pub(crate) struct Cli {
 /// A pid or a process name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
-    Pid(i32),
+    Pid(Pid),
     Name(String),
 }
 
@@ -530,7 +532,11 @@ mod tests {
         assert!(Cli::try_parse_from(["mat", "read", "1", "[0x10"]).is_err());
         let write = Cli::try_parse_from(["mat", "write", "app", "0x10", "-5", "-t", "i32"]);
         assert!(matches!(write.unwrap().cmd, Cmd::Write(w) if w.value == "-5"));
-        assert_eq!("4242".parse::<Target>().unwrap(), Target::Pid(4242));
+        assert_eq!(
+            "4242".parse::<Target>().unwrap(),
+            Target::Pid(Pid::new(4242).unwrap())
+        );
+        assert_eq!("0".parse::<Target>().unwrap(), Target::Name("0".into()));
         assert_eq!(Target::Name("my app".into()).to_string(), "'my app'");
         let sig = Cli::try_parse_from(["mat", "sig", "1", "m.dll", "8B 05", "--abs", "2"]);
         let Cmd::Sig(sig) = sig.unwrap().cmd else {

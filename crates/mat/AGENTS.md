@@ -7,6 +7,7 @@ The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../
 All memory reading, writing, scanning, filtering, module and pointer-chain logic lives here, as plain functions on plain values.
 It has no clap, no file formats other than the dump and no printing, and it logs with `tracing`.
 Everything goes through a `Process` value (`Process::open(pid)` or `Process::find(name)`), which holds only plain values (pid, pointer width, start time) and no OS handle between calls.
+A `Pid` is always positive, and `Pid::current` is this process's own.
 The platform calls live in `src/linux.rs` and `src/windows.rs`, which provide the same few functions (`regions`, `regions_in`, `read`, `read_batch`, `write`, `fatal`, `start_time`, `exe_name`, `processes`).
 Everything else is shared: `lib.rs` (`Process`, regions, modules), `expr.rs` (address expressions), `value.rs` (value types and conditions), `scan.rs`, `pattern.rs`, `snapshot.rs` (unknown-value scans), `ptrscan.rs`, `dump.rs`, `progress.rs`, `procs.rs` (process list and `find`), `inspect.rs` (slot guesses), `disasm.rs` (x86 decoding), `signature.rs` (signature generation), `image.rs` (ELF/PE headers) and `error.rs`.
 Writing happens only in `Process::write_bytes` and `Process::write`, which goes through `write_bytes`.

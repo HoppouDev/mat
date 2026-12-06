@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use mat::{Cand, Process, ValueType};
+use mat::{Cand, Pid, Process, ValueType};
 
 /// The header's start, with the format version.
 const MAGIC: &str = "# mat 2";
@@ -19,7 +19,7 @@ const HISTORY: usize = 5;
 #[derive(Debug, PartialEq)]
 pub(crate) struct Session {
     /// The scanned process.
-    pub pid: i32,
+    pub pid: Pid,
     /// Start time of the scanned run, to catch a reused pid.
     pub start: Option<u64>,
     /// The scanned value type.
@@ -219,7 +219,7 @@ mod tests {
     fn round_trips_values_exactly() {
         let path = std::env::temp_dir().join(format!("mat-cli-test-{}.txt", std::process::id()));
         let s = Session {
-            pid: 42,
+            pid: Pid::new(42).unwrap(),
             start: Some(123456),
             ty: ValueType::F32,
             align: Some(1),
@@ -246,8 +246,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mat-cli-hist-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("cands.txt");
-        let session = |pid, snapshot: Option<PathBuf>| Session {
-            pid,
+        // Generation `n` is tagged with pid `n + 1`, since pids start at 1.
+        let session = |n: i32, snapshot: Option<PathBuf>| Session {
+            pid: Pid::new(n + 1).unwrap(),
             start: None,
             ty: ValueType::U32,
             align: None,
@@ -258,22 +259,22 @@ mod tests {
         let snap = new_snapshot_path(&path);
         std::fs::write(&snap, b"").unwrap();
         session(0, Some(snap.clone())).save(&path).unwrap();
-        for pid in 1..=3 {
+        for n in 1..=3 {
             push_history(&path).unwrap();
-            session(pid, None).save(&path).unwrap();
+            session(n, None).save(&path).unwrap();
         }
         undo(&path).unwrap();
         undo(&path).unwrap();
-        assert_eq!(Session::load(&path).unwrap().pid, 1);
+        assert_eq!(Session::load(&path).unwrap().pid, session(1, None).pid);
         undo(&path).unwrap();
         assert_eq!(Session::load(&path).unwrap().snapshot, Some(snap.clone()));
         // The history is used up.
         assert!(undo(&path).is_err());
         // Pushing past the depth drops generation 0 and its snapshot.
-        for pid in 1..=HISTORY as i32 + 1 {
+        for n in 1..=HISTORY as i32 + 1 {
             push_history(&path).unwrap();
-            session(pid, None).save(&path).unwrap();
-            assert_eq!(snap.exists(), pid <= HISTORY as i32, "after {pid} pushes");
+            session(n, None).save(&path).unwrap();
+            assert_eq!(snap.exists(), n <= HISTORY as i32, "after {n} pushes");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

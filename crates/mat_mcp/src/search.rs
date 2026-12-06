@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, bail};
-use mat::{Cand, Cond, Process, Progress, SNAPSHOT_LIST_MAX, ScanOptions, ValueType};
+use mat::{Cand, Cond, Pid, Process, Progress, SNAPSHOT_LIST_MAX, ScanOptions, ValueType};
 
 /// Steps kept for undo besides the current one.
 // Five steps cover a typical scan, filter, filter, filter, filter run.
@@ -27,7 +27,7 @@ impl Drop for Snapshot {
 /// One step of a scan.
 pub(crate) struct Step {
     /// The scanned process.
-    pub pid: i32,
+    pub pid: Pid,
     /// Start time of the scanned run, to catch a reused pid.
     start: Option<u64>,
     /// The scanned value type.

@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::error::{Error, Fatal, Result};
-use crate::{ProcessInfo, Region};
+use crate::{Pid, ProcessInfo, Region};
 
 /// The only rights a read opens the target with.
 const READ_ACCESS: u32 = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
@@ -51,9 +51,9 @@ enum Names {
 
 impl Handle {
     /// Opens `pid` with only `access`.
-    fn open(pid: i32, access: u32) -> io::Result<Self> {
+    fn open(pid: Pid, access: u32) -> io::Result<Self> {
         // SAFETY: OpenProcess takes plain values and returns null on failure, which is checked below.
-        let h = unsafe { OpenProcess(access, 0, pid as u32) };
+        let h = unsafe { OpenProcess(access, 0, pid.as_raw() as u32) };
         if h.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -99,17 +99,17 @@ impl Drop for Handle {
 }
 
 /// Returns the committed regions.
-pub(crate) fn regions(pid: i32) -> Result<Vec<Region>> {
+pub(crate) fn regions(pid: Pid) -> Result<Vec<Region>> {
     query(pid, 0, usize::MAX, Names::Lookup)
 }
 
 /// Returns the regions overlapping [start, end), without file names, so a write check stays cheap.
-pub(crate) fn regions_in(pid: i32, start: usize, end: usize) -> Result<Vec<Region>> {
+pub(crate) fn regions_in(pid: Pid, start: usize, end: usize) -> Result<Vec<Region>> {
     query(pid, start, end, Names::Skip)
 }
 
 /// Returns the committed regions from `from` until one starts at or past `until`.
-fn query(pid: i32, from: usize, until: usize, names: Names) -> Result<Vec<Region>> {
+fn query(pid: Pid, from: usize, until: usize, names: Names) -> Result<Vec<Region>> {
     let h = Handle::open(pid, READ_ACCESS).map_err(|e| Error::from_os_process(pid, e))?;
     let mut out = Vec::new();
     let mut addr = from;
@@ -166,13 +166,13 @@ fn query(pid: i32, from: usize, until: usize, names: Names) -> Result<Vec<Region
 }
 
 /// Reads into `buf` from `addr` and returns the bytes read.
-pub(crate) fn read(pid: i32, addr: usize, buf: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn read(pid: Pid, addr: usize, buf: &mut [u8]) -> io::Result<usize> {
     Handle::open(pid, READ_ACCESS)?.read(addr, buf)
 }
 
 /// Reads `size` bytes at each of `addrs`, stopping at the first unreadable one.
 pub(crate) fn read_batch(
-    pid: i32,
+    pid: Pid,
     addrs: &[usize],
     size: usize,
     buf: &mut [u8],
@@ -190,7 +190,7 @@ pub(crate) fn read_batch(
 ///
 /// `Process::write_bytes` has checked every page is writable, so `WriteProcessMemory` never changes a protection.
 // shortcut: a page made read-only after the check is made writable again by the write, upgrade if the Windows rules ever allow `NtWriteVirtualMemory`.
-pub(crate) fn write(pid: i32, addr: usize, data: &[u8]) -> io::Result<usize> {
+pub(crate) fn write(pid: Pid, addr: usize, data: &[u8]) -> io::Result<usize> {
     let h = Handle::open(pid, WRITE_ACCESS)?;
     let mut n = 0;
     // SAFETY: `data` is valid for `data.len()` bytes of reads and `n` outlives the call.
@@ -221,12 +221,12 @@ pub(crate) fn fatal(e: &io::Error) -> Option<Fatal> {
 }
 
 /// Returns nothing, because it needs `GetProcessTimes`, which the Windows hard rules do not allow yet.
-pub(crate) fn start_time(_pid: i32) -> Option<u64> {
+pub(crate) fn start_time(_pid: Pid) -> Option<u64> {
     None
 }
 
 /// Returns nothing, because the main executable is found from its PE header instead.
-pub(crate) fn exe_name(_pid: i32) -> Option<String> {
+pub(crate) fn exe_name(_pid: Pid) -> Option<String> {
     None
 }
 

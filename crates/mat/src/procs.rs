@@ -1,7 +1,7 @@
 //! Listing processes and finding one by name.
 
 use crate::error::Result;
-use crate::sys;
+use crate::{Pid, sys};
 
 /// A running process.
 ///
@@ -9,7 +9,7 @@ use crate::sys;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessInfo {
     /// The process id.
-    pub pid: i32,
+    pub pid: Pid,
     /// The kernel's short name (comm on Linux).
     pub name: String,
     /// The executable's file name.
@@ -46,8 +46,8 @@ pub fn processes() -> Result<Vec<ProcessInfo>> {
 }
 
 /// Returns the pids of the processes named `name`, except this one.
-pub(crate) fn find_pids(name: &str) -> Result<Vec<i32>> {
-    let me = std::process::id() as i32;
+pub(crate) fn find_pids(name: &str) -> Result<Vec<Pid>> {
+    let me = Pid::current();
     Ok(processes()?
         .iter()
         .filter(|p| p.pid != me && p.is_named(name))

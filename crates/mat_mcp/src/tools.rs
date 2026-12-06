@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use mat::{
-    Cond, Expr, Guess, MAX_INSN_LEN, Module, Pattern, Process, Progress, PtrScanOptions, Resolve,
-    ScanOptions, Scope, Value, ValueType, hex, module_label, parse_number,
+    Cond, Expr, Guess, MAX_INSN_LEN, Module, Pattern, Pid, Process, Progress, PtrScanOptions,
+    Resolve, ScanOptions, Scope, Value, ValueType, hex, module_label, parse_number,
 };
 use serde_json::{Value as Json, json};
 
@@ -364,7 +364,7 @@ fn number(args: &Json, key: &str, default: usize) -> anyhow::Result<usize> {
 /// Opens the process the `target` argument names.
 fn open(args: &Json) -> anyhow::Result<Process> {
     let target = text(args, "target")?;
-    Ok(match target.parse::<i32>() {
+    Ok(match target.parse::<Pid>() {
         Ok(pid) => Process::open(pid)?,
         Err(_) => Process::find(target)?,
     })

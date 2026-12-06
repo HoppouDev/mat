@@ -124,7 +124,7 @@ mat = { git = "https://github.com/HoppouDev/mat" }
 use mat::{Expr, Process};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let p = Process::open(4242)?;
+    let p = Process::open("4242".parse()?)?;
     let expr: Expr = "[module.dll+0x1234]+0x10".parse()?;
     let addr = p.resolve(&expr)?.addr;
     let value: f32 = p.read(addr)?;
@@ -155,7 +155,7 @@ struct Entity {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let p = Process::open(4242)?;
+    let p = Process::open("4242".parse()?)?;
     let e: Entity = p.read(0x7f00_0000_1000)?;
     println!("{:?} {}", e.pos, e.alive);
     Ok(())
@@ -174,7 +174,7 @@ use std::sync::Arc;
 use mat::{Cond, Process, Progress, ScanOptions, Value, ValueType};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let p = Process::open(4242)?;
+    let p = Process::open("4242".parse()?)?;
     let progress = Arc::new(Progress::default());
     let opts = ScanOptions {
         progress: Some(Arc::clone(&progress)),

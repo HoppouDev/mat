@@ -9,7 +9,7 @@ use super::*;
 static MARKER: [u8; 16] = *b"mat-dump-marker!";
 
 fn me() -> Process {
-    Process::open(std::process::id() as i32).unwrap()
+    Process::open(Pid::current()).unwrap()
 }
 
 #[test]
@@ -941,9 +941,10 @@ fn unreadable_process_is_an_error_not_zero_results() {
         }
     }
     // Windows has no pid 1.
-    assert!(Process::open(1).unwrap_err().is_fatal());
+    let init = Pid::new(1).unwrap();
+    assert!(Process::open(init).unwrap_err().is_fatal());
     let p = Process {
-        pid: 1,
+        pid: init,
         ptr_size: 8,
         start: None,
     };
@@ -973,7 +974,7 @@ fn find_by_name_skips_this_process_and_reports_misses() {
         Process::find(&exe_name()),
         Err(Error::NoProcess(_))
     ));
-    let me = std::process::id() as i32;
+    let me = Pid::current();
     let all = processes().unwrap();
     let mine = all.iter().find(|p| p.pid == me).unwrap();
     assert_eq!(mine.exe.as_deref(), Some(exe_name().as_str()));
