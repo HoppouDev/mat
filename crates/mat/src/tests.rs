@@ -840,6 +840,7 @@ fn data_view_of_the_exe_is_not_part_of_its_module() {
     let view = unsafe { MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) };
     let at = view.Value as usize;
     let mods = me().modules().unwrap();
+    let regions = me().regions().unwrap();
     // SAFETY: This test created it and nothing uses it afterwards.
     unsafe { UnmapViewOfFile(view) };
     // SAFETY: This test created it and nothing uses it afterwards.
@@ -849,6 +850,10 @@ fn data_view_of_the_exe_is_not_part_of_its_module() {
         module_offset(&mods, at).is_none(),
         "data view at {at:#x} labelled"
     );
+    // A read-only view of a file mapping reaches the file, so it counts as shared.
+    let r = regions.iter().find(|r| r.start == at).unwrap();
+    assert!(r.shared && !r.writable);
+    assert!(regions.iter().all(|r| r.path.is_none() || !r.shared));
     let md = find_module(&mods, &exe_name()).unwrap();
     assert!((md.base..md.end).contains(&(PTR_DATA.as_ptr() as usize)));
 }

@@ -445,6 +445,7 @@ impl Process {
     /// # Errors
     ///
     /// Returns [`Error::NotWritable`] or [`Error::NotMapped`] when part of the range is not writable, and [`Error::ShortWrite`] when the target unmapped it meanwhile.
+    /// Returns [`Error::Overflow`] when the range runs past the address space, and [`Error::Denied`] or [`Error::Gone`] when the process is out of reach.
     pub fn write_bytes(&self, addr: usize, data: &[u8]) -> Result<()> {
         self.check_range(addr, data.len(), |r| match r.writable {
             true => Ok(()),
@@ -467,6 +468,8 @@ impl Process {
     /// # Errors
     ///
     /// Returns [`Error::Shared`] for a shared mapping, whose writes could reach a file or another process, [`Error::Inaccessible`] for a guard page, [`Error::NotMapped`] for a gap in the range, and [`Error::ShortWrite`] when the target unmapped it meanwhile.
+    /// Returns [`Error::NotWritable`] when the kernel refuses the forced write, as it does when booted with `proc_mem.force_override=never`.
+    /// Returns [`Error::Overflow`] when the range runs past the address space, and [`Error::Denied`] or [`Error::Gone`] when the process is out of reach.
     /// Returns [`Error::Unsupported`] on Windows, whose hard rules do not allow this write.
     pub fn patch_bytes(&self, addr: usize, data: &[u8]) -> Result<()> {
         self.check_range(addr, data.len(), |r| {
@@ -479,6 +482,7 @@ impl Process {
             }
             Ok(())
         })?;
+        // shortcut: the target can remap the range between this check and the write, which only stopping it would close, and hard rule 2 forbids that.
         let done = sys::patch(self.pid, addr, data)?;
         all_written(addr, done, data.len())
     }

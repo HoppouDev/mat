@@ -153,7 +153,9 @@ fn query(pid: Pid, from: usize, until: usize, names: Names) -> Result<Vec<Region
                 readable: p & READABLE != 0,
                 writable: p & WRITABLE != 0,
                 executable: p & EXECUTABLE != 0,
-                shared: false,
+                // A mapped view reaches its section, and so other views and the file, unless it is copy-on-write.
+                shared: mbi.Type == MEM_MAPPED
+                    && p & (PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY) == 0,
                 name: file
                     .as_ref()
                     .map_or_else(String::new, |p| p.display().to_string()),
