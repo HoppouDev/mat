@@ -16,7 +16,7 @@ On Windows that check is what keeps `WriteProcessMemory` from changing page prot
 `patch_bytes` is Linux only and also writes into read-only memory, through `/proc/<pid>/mem`, which it opens write-only and closes before returning.
 It first checks `/proc/<pid>/maps` the same way and refuses a gap, a shared mapping (`Error::Shared`) or a guard page (`Error::Inaccessible`), so it writes only into private mappings, where the kernel gives the target its own copy of each page.
 On Windows it returns `Error::Unsupported`, since the Windows hard rules allow no such write.
-`Region::shared` comes from the `s` or `p` in `/proc/<pid>/maps` and is always false on Windows.
+`Region::shared` comes from the `s` or `p` in `/proc/<pid>/maps`, and on Windows it marks a `MEM_MAPPED` view that is not copy-on-write.
 
 ## Typed reads and writes
 

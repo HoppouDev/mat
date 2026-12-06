@@ -115,8 +115,15 @@ pub(crate) fn patch(pid: Pid, addr: usize, data: &[u8]) -> Result<usize> {
             io::ErrorKind::PermissionDenied => Error::Denied { pid },
             _ => Error::Io(e),
         })?;
+    // A non-fatal failure here means the kernel refused the forced write or the page vanished.
     mem.write_at(data, addr as u64)
-        .map_err(|e| Error::from_os(pid, addr, e))
+        .map_err(|e| match Error::from_os(pid, addr, e) {
+            Error::Unreadable { .. } => Error::NotWritable {
+                start: addr,
+                end: addr.saturating_add(data.len()),
+            },
+            fatal => fatal,
+        })
 }
 
 /// Returns whether `e` puts the whole process out of reach.
