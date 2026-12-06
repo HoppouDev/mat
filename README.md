@@ -135,6 +135,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+On Linux, `p.patch_bytes(addr, &bytes)` also writes into read-only memory such as a module's code, through `/proc/<pid>/mem`.
+The kernel gives the target its own copy of each page written, so the module's file stays untouched, and shared mappings are refused.
+The target keeps running meanwhile, so patch whole instructions.
+The `mat` command never patches.
+
 To decode a C struct, mirror its layout and derive `Pod` from `mat::bytemuck`:
 
 ```rust,no_run
