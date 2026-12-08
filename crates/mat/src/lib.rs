@@ -136,6 +136,14 @@ pub fn hex(addr: usize) -> String {
     format!("{addr:#x}")
 }
 
+/// Returns whether `len` bytes at `addr` lie within one page and are not empty.
+fn within_one_page(addr: usize, len: usize) -> bool {
+    len != 0
+        && addr
+            .checked_add(len - 1)
+            .is_some_and(|last| addr / PAGE == last / PAGE)
+}
+
 /// Fails unless a write at `addr` wrote all `want` bytes.
 fn all_written(addr: usize, done: usize, want: usize) -> Result<()> {
     if done != want {
@@ -440,22 +448,42 @@ impl Process {
 
     /// Writes `data` at `addr` only if the whole range is already mapped writable.
     ///
-    /// The check means nothing is half-written and no page protection changes.
+    /// A check of the target's regions means nothing is half-written and no page protection changes.
+    /// On Linux a write within one page skips that check, because `process_vm_writev` refuses a page that is not writable and one page cannot be half-written, and the check then runs only to explain a failure.
     ///
     /// # Errors
     ///
     /// Returns [`Error::NotWritable`] or [`Error::NotMapped`] when part of the range is not writable, and [`Error::ShortWrite`] when the target unmapped it meanwhile.
     /// Returns [`Error::Overflow`] when the range runs past the address space, and [`Error::Denied`] or [`Error::Gone`] when the process is out of reach.
     pub fn write_bytes(&self, addr: usize, data: &[u8]) -> Result<()> {
-        self.check_range(addr, data.len(), |r| match r.writable {
+        // Windows hard rule 1 requires the check before every write, so only Linux takes the fast path.
+        if cfg!(target_os = "linux") && within_one_page(addr, data.len()) {
+            return match sys::write(self.pid, addr, data) {
+                Ok(done) => all_written(addr, done, data.len()),
+                Err(e) => match self.os_error(addr, e) {
+                    fatal if fatal.is_fatal() => Err(fatal),
+                    refused => {
+                        self.check_writable(addr, data.len())?;
+                        // The range became writable after the write failed, so report the failure itself.
+                        Err(refused)
+                    }
+                },
+            };
+        }
+        self.check_writable(addr, data.len())?;
+        let done = sys::write(self.pid, addr, data).map_err(|e| self.os_error(addr, e))?;
+        all_written(addr, done, data.len())
+    }
+
+    /// Fails unless the whole range is already mapped writable.
+    fn check_writable(&self, addr: usize, len: usize) -> Result<()> {
+        self.check_range(addr, len, |r| match r.writable {
             true => Ok(()),
             false => Err(Error::NotWritable {
                 start: r.start,
                 end: r.end,
             }),
-        })?;
-        let done = sys::write(self.pid, addr, data).map_err(|e| self.os_error(addr, e))?;
-        all_written(addr, done, data.len())
+        })
     }
 
     /// Writes `data` at `addr` even where the pages are read-only, such as a module's code.

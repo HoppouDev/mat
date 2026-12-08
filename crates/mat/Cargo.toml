@@ -12,6 +12,10 @@ disasm = ["dep:iced-x86"]
 # `serde::Serialize` for values, as JSON numbers where they fit
 serde = ["dep:serde"]
 
+[[bench]]
+harness = false
+name = "write"
+
 [dependencies]
 bytemuck.workspace = true
 iced-x86 = { workspace = true, optional = true }
@@ -20,6 +24,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+divan.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

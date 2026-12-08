@@ -13,6 +13,7 @@ anyhow = "1.0.105"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 clap = { version = "4.6.10", features = ["color", "derive"] }
 clap_complete = "4.6.11"
+divan = "0.1.21"
 # decoder and Intel formatter only, mat never assembles code (hard rule 1)
 iced-x86 = { version = "1.22.0", default-features = false, features = ["decoder", "intel", "std"] }
 mat = { path = "crates/mat" }
