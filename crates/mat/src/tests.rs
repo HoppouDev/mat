@@ -1100,3 +1100,15 @@ fn refuses_unmapped_memory() {
     let err = p.patch_bytes(0x10, &[1, 2]).unwrap_err();
     assert!(matches!(err, Error::NotMapped { addr: 0x10 }), "{err}");
 }
+
+#[test]
+fn only_writes_inside_one_page_skip_the_region_check() {
+    assert!(within_one_page(0x1000, 1));
+    assert!(within_one_page(0x1000, PAGE));
+    assert!(within_one_page(0x1ffc, 4));
+    assert!(!within_one_page(0x1ffc, 5));
+    assert!(!within_one_page(0x1000, PAGE + 1));
+    assert!(!within_one_page(0x1000, 0));
+    assert!(!within_one_page(usize::MAX, 2));
+    assert!(within_one_page(usize::MAX, 1));
+}
