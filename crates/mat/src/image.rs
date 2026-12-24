@@ -1,5 +1,6 @@
 //! ELF and PE headers read from a loaded image, for module sizes and pointer widths.
 
+use crate::error::Result;
 use crate::{PAGE, Process};
 
 /// Bytes of a DOS header, which ends with the offset of the PE header.
@@ -44,68 +45,83 @@ fn u64_at(b: &[u8], o: usize) -> usize {
     u64::from_le_bytes(le(b, o)) as usize
 }
 
-/// Returns the PE header of the image at `base`, if it has one.
-fn pe_nt(p: &Process, base: usize) -> Option<Vec<u8>> {
-    let dos = p.read_bytes(base, DOS_HEADER_LEN).ok()?;
-    if dos.len() < DOS_HEADER_LEN || &dos[..2] != b"MZ" {
-        return None;
+/// Turns an unreadable header into `None`, but passes on that the whole process is out of reach.
+fn if_readable(read: Result<Vec<u8>>) -> Result<Option<Vec<u8>>> {
+    match read {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.is_fatal() => Err(e),
+        Err(_) => Ok(None),
     }
-    let nt = p
-        .read_bytes(base.checked_add(u32_at(&dos, E_LFANEW))?, PE_HEADER_LEN)
-        .ok()?;
-    (nt.len() == PE_HEADER_LEN && &nt[..4] == b"PE\0\0").then_some(nt)
+}
+
+/// Returns the PE header of the image at `base`, if it has one.
+fn pe_nt(p: &Process, base: usize) -> Result<Option<Vec<u8>>> {
+    let dos = if_readable(p.read_bytes(base, DOS_HEADER_LEN))?
+        .filter(|dos| dos.len() == DOS_HEADER_LEN && &dos[..2] == b"MZ");
+    let Some(at) = dos.and_then(|dos| base.checked_add(u32_at(&dos, E_LFANEW))) else {
+        return Ok(None);
+    };
+    Ok(if_readable(p.read_bytes(at, PE_HEADER_LEN))?
+        .filter(|nt| nt.len() == PE_HEADER_LEN && &nt[..4] == b"PE\0\0"))
 }
 
 /// Returns the size of the PE image at `base`.
-pub(crate) fn pe_image_size(p: &Process, base: usize) -> Option<usize> {
-    Some(u32_at(&pe_nt(p, base)?, PE_SIZE_OF_IMAGE))
+pub(crate) fn pe_image_size(p: &Process, base: usize) -> Result<Option<usize>> {
+    Ok(pe_nt(p, base)?.map(|nt| u32_at(&nt, PE_SIZE_OF_IMAGE)))
 }
 
 /// Returns the pointer width of the PE image at `base`, from its machine type.
-pub(crate) fn pe_ptr_size(p: &Process, base: usize) -> Option<usize> {
-    match u16_at(&pe_nt(p, base)?, PE_MACHINE) {
-        // The machine types of i386 and ARMv7.
-        0x14c | 0x1c4 => Some(4),
-        // The machine types of x86-64 and ARM64.
-        0x8664 | 0xaa64 => Some(8),
-        _ => None,
-    }
+pub(crate) fn pe_ptr_size(p: &Process, base: usize) -> Result<Option<usize>> {
+    Ok(
+        pe_nt(p, base)?.and_then(|nt| match u16_at(&nt, PE_MACHINE) {
+            // The machine types of i386 and ARMv7.
+            0x14c | 0x1c4 => Some(4),
+            // The machine types of x86-64 and ARM64.
+            0x8664 | 0xaa64 => Some(8),
+            _ => None,
+        }),
+    )
 }
 
 /// Returns the header of the little-endian ELF image at `base`.
-fn elf_header(p: &Process, base: usize) -> Option<Vec<u8>> {
-    let eh = p.read_bytes(base, ELF64_HEADER_LEN).ok()?;
-    (eh.len() >= ELF32_HEADER_LEN && &eh[..4] == b"\x7fELF" && eh[EI_DATA] == 1).then_some(eh)
+fn elf_header(p: &Process, base: usize) -> Result<Option<Vec<u8>>> {
+    Ok(if_readable(p.read_bytes(base, ELF64_HEADER_LEN))?
+        .filter(|eh| eh.len() >= ELF32_HEADER_LEN && &eh[..4] == b"\x7fELF" && eh[EI_DATA] == 1))
 }
 
 /// Returns whether an ELF image starts at `base`.
-pub(crate) fn is_elf(p: &Process, base: usize) -> bool {
-    p.read_bytes(base, 4).is_ok_and(|h| h == b"\x7fELF")
+pub(crate) fn is_elf(p: &Process, base: usize) -> Result<bool> {
+    Ok(if_readable(p.read_bytes(base, 4))?.is_some_and(|h| h == b"\x7fELF"))
 }
 
 /// Returns the pointer width of the ELF image at `base`, from its class.
-pub(crate) fn elf_ptr_size(p: &Process, base: usize) -> Option<usize> {
-    match elf_header(p, base)?[EI_CLASS] {
+pub(crate) fn elf_ptr_size(p: &Process, base: usize) -> Result<Option<usize>> {
+    Ok(elf_header(p, base)?.and_then(|eh| match eh[EI_CLASS] {
         1 => Some(4),
         2 => Some(8),
         _ => None,
-    }
+    }))
 }
 
 /// Returns the end of a 64-bit ELF image at `base`, including `.bss`.
-pub(crate) fn elf_image_end(p: &Process, base: usize) -> Option<usize> {
-    let eh = elf_header(p, base)?;
+pub(crate) fn elf_image_end(p: &Process, base: usize) -> Result<Option<usize>> {
     // shortcut: 32-bit images keep their file-backed span, add the 32-bit layout when a 32-bit target needs .bss covered.
-    if eh[EI_CLASS] != 2 || eh.len() < ELF64_HEADER_LEN {
-        return None;
-    }
+    let Some(eh) =
+        elf_header(p, base)?.filter(|eh| eh[EI_CLASS] == 2 && eh.len() == ELF64_HEADER_LEN)
+    else {
+        return Ok(None);
+    };
     let (phoff, phentsize, phnum) = (u64_at(&eh, 0x20), u16_at(&eh, 0x36), u16_at(&eh, 0x38));
-    if phentsize < ELF64_PHDR_LEN || phnum == 0 {
-        return None;
-    }
-    let ph = p
-        .read_bytes(base.checked_add(phoff)?, phentsize * phnum)
-        .ok()?;
+    let table = base.checked_add(phoff);
+    let Some(table) = table.filter(|_| phentsize >= ELF64_PHDR_LEN && phnum != 0) else {
+        return Ok(None);
+    };
+    let headers = if_readable(p.read_bytes(table, phentsize * phnum))?;
+    Ok(headers.and_then(|ph| loaded_end(&ph, phentsize, base)))
+}
+
+/// Returns the end of the segments that the program headers `ph` load at `base`.
+fn loaded_end(ph: &[u8], phentsize: usize, base: usize) -> Option<usize> {
     // Each entry gives `p_type`, `p_vaddr` and `p_memsz`.
     let loads: Vec<(usize, usize)> = ph
         .chunks_exact(phentsize)
@@ -116,4 +132,29 @@ pub(crate) fn elf_image_end(p: &Process, base: usize) -> Option<usize> {
     let first = loads.iter().map(|&(vaddr, _)| vaddr).min()? & !(PAGE - 1);
     let last = loads.iter().map(|&(vaddr, memsz)| vaddr + memsz).max()?;
     Some(base + (last - first).next_multiple_of(PAGE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Error, Pid};
+
+    #[test]
+    fn a_process_out_of_reach_is_not_an_image_without_a_header() {
+        let pid = Pid::new(42).unwrap();
+        assert!(matches!(
+            if_readable(Err(Error::Denied { pid })),
+            Err(Error::Denied { .. })
+        ));
+        assert!(matches!(
+            if_readable(Err(Error::Gone { pid })),
+            Err(Error::Gone { .. })
+        ));
+        let hole = Error::Unreadable {
+            addr: 0x10,
+            source: std::io::Error::other("bad address"),
+        };
+        assert!(matches!(if_readable(Err(hole)), Ok(None)));
+        assert_eq!(if_readable(Ok(vec![1])).unwrap(), Some(vec![1]));
+    }
 }

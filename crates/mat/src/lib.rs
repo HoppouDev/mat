@@ -214,6 +214,8 @@ pub struct Process {
 impl Process {
     /// Opens `pid` and detects its pointer width from the main executable.
     ///
+    /// A process whose regions can be listed but not read still opens, and reading it then fails with [`Error::Denied`].
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Denied`] or [`Error::Gone`] when the process is out of reach.
@@ -224,7 +226,8 @@ impl Process {
             start: sys::start_time(pid),
         };
         let regions = p.regions()?;
-        if let Some(n) = p.detect_ptr_size(&regions) {
+        // Listing regions needs less permission than reading, so `mat maps` works without it.
+        if let Ok(Some(n)) = p.detect_ptr_size(&regions) {
             p.ptr_size = n;
         }
         Ok(p)
@@ -288,19 +291,20 @@ impl Process {
     }
 
     /// Reads only the main executable's header, not every module's.
-    fn detect_ptr_size(&self, regions: &[Region]) -> Option<usize> {
+    fn detect_ptr_size(&self, regions: &[Region]) -> Result<Option<usize>> {
         let name = |r: &Region| r.path.as_deref().map(file_name);
-        let exe = regions
-            .iter()
-            .filter(|r| name(r).is_some_and(|n| n.to_ascii_lowercase().ends_with(".exe")))
-            .find_map(|r| image::pe_ptr_size(self, r.start));
-        exe.or_else(|| {
-            let exe = sys::exe_name(self.pid)?;
-            let r = regions
-                .iter()
-                .find(|r| name(r).as_deref() == Some(exe.as_str()))?;
-            image::elf_ptr_size(self, r.start)
-        })
+        for r in regions {
+            if name(r).is_some_and(|n| n.to_ascii_lowercase().ends_with(".exe"))
+                && let Some(n) = image::pe_ptr_size(self, r.start)?
+            {
+                return Ok(Some(n));
+            }
+        }
+        let exe = sys::exe_name(self.pid);
+        match regions.iter().find(|r| exe.is_some() && name(r) == exe) {
+            Some(r) => image::elf_ptr_size(self, r.start),
+            None => Ok(None),
+        }
     }
 
     /// Returns every mapped region.
@@ -570,20 +574,18 @@ impl Process {
             }
         }
         // Data files such as fonts and Wine memfds can be mapped far apart and would span heap.
-        mods.retain_mut(|md| {
-            if let Some(size) = image::pe_image_size(self, md.base) {
+        let mut images = Vec::with_capacity(mods.len());
+        for mut md in mods {
+            if let Some(size) = image::pe_image_size(self, md.base)? {
                 md.end = md.base + size;
-                return true;
-            }
-            if !image::is_elf(self, md.base) {
-                return false;
-            }
-            if let Some(end) = image::elf_image_end(self, md.base) {
+            } else if !image::is_elf(self, md.base)? {
+                continue;
+            } else if let Some(end) = image::elf_image_end(self, md.base)? {
                 md.end = end;
             }
-            true
-        });
-        Ok(mods)
+            images.push(md);
+        }
+        Ok(images)
     }
 
     /// Evaluates `expr` and returns every address it read a pointer from, then the result.

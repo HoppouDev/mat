@@ -4,12 +4,19 @@ use std::io;
 
 use crate::Pid;
 
+/// What a user can do about [`Error::Denied`].
+#[cfg(not(windows))]
+const ACCESS_NEEDS: &str = "root or CAP_SYS_PTRACE";
+/// What a user can do about [`Error::Denied`].
+#[cfg(windows)]
+const ACCESS_NEEDS: &str = "an elevated prompt";
+
 /// A failure to reach, read or write a target, or to use a local file.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// The OS refused access to the whole process.
-    #[error("no permission to access process {pid}")]
+    #[error("no permission to access process {pid}, which needs {ACCESS_NEEDS}")]
     Denied {
         /// The process id.
         pid: Pid,

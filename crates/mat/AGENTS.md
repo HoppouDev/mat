@@ -42,7 +42,8 @@ The CLI and the MCP server use these instead of their own copies.
 
 Parsers return `mat::ParseError`, and everything else returns `mat::Error`, which wraps a `ParseError` in `Error::Parse`.
 The CLI and the MCP server wrap both in `anyhow`.
-`Error::Denied` and `Error::Gone` (`EPERM`/`ESRCH` on Linux, `ERROR_ACCESS_DENIED`/`ERROR_INVALID_PARAMETER` on Windows) are fatal (`Error::is_fatal`): `dump`, `scan`, `refs` and `filter` return them instead of a partial result.
+`Error::Denied` and `Error::Gone` (`EPERM`/`ESRCH` on Linux, `ERROR_ACCESS_DENIED`/`ERROR_INVALID_PARAMETER` on Windows) are fatal (`Error::is_fatal`): `dump`, `scan`, `refs`, `filter` and `modules` return them instead of a partial result.
+`Process::open` needs only the region list, so it succeeds where reading is denied and `mat maps` still works there.
 `Error::Unreadable` means one region or address is unreadable.
 That region is skipped, with a warning from `dump`, and that candidate is dropped.
 An error from writing the dump file aborts the dump.
