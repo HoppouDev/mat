@@ -718,6 +718,19 @@ fn read_and_write_structs_and_plain_types() {
 }
 
 #[test]
+fn reads_too_large_for_memory_are_errors() {
+    let p = me();
+    for len in [usize::MAX, 1 << 62] {
+        let err = p.read_bytes(0x1000, len).unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{err}");
+        assert!(p.read_runs(0x1000, len).is_err());
+        assert!(p.read_array(0x1000, ValueType::U64, len).is_err());
+    }
+    let err = p.read_runs(usize::MAX - 8, 16).unwrap_err();
+    assert!(matches!(err, Error::Overflow(_)), "{err}");
+}
+
+#[test]
 fn write_changes_one_value_in_place() {
     let p = me();
     let pos = Box::new([-12161.199f32, 512.5, 64.0]);

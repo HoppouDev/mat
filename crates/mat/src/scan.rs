@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 use crate::pattern::Pattern;
 use crate::progress::{self, Progress, tick};
 use crate::value::{Cand, Cond, ValueType};
-use crate::{Module, PAGE, Process, Region, decode_ptr, find_module};
+use crate::{Module, PAGE, Process, Region, decode_ptr, find_module, zeroed};
 
 /// Bytes per read, so huge regions don't need huge buffers.
 pub(crate) const CHUNK: usize = 1 << 20;
@@ -126,7 +126,7 @@ pub(crate) fn read_chunk(p: &Process, addr: usize, len: usize, first: FirstPage)
         Err(e) => Some(e),
         Ok(_) => None,
     };
-    let mut buf = vec![0u8; len];
+    let mut buf = zeroed(len)?;
     let mut ok: Vec<(usize, usize)> = Vec::new();
     let mut from = 0;
     while from < len {
@@ -205,8 +205,14 @@ impl Process {
     ///
     /// # Errors
     ///
-    /// Returns a fatal error when the process is out of reach.
+    /// Returns [`Error::Overflow`] when the range runs past the address space, [`Error::Invalid`] for more bytes than fit in memory, or a fatal error when the process is out of reach.
     pub fn read_runs(&self, addr: usize, len: usize) -> Result<Runs> {
+        if addr
+            .checked_add(len)
+            .is_none_or(|end| end > usize::MAX - PAGE)
+        {
+            return Err(Error::Overflow(format!("{addr:#x} + {len} bytes")));
+        }
         read_chunk(self, addr, len, FirstPage::MayFail)
     }
 

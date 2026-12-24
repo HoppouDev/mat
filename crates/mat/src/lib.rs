@@ -136,6 +136,15 @@ pub fn hex(addr: usize) -> String {
     format!("{addr:#x}")
 }
 
+/// Returns `len` zeros, or an error when they do not fit in memory.
+fn zeroed(len: usize) -> Result<Vec<u8>> {
+    // Tried first, because an allocation that fails ends the program.
+    Vec::<u8>::new()
+        .try_reserve_exact(len)
+        .map_err(|_| Error::Invalid(format!("{len} bytes do not fit in memory")))?;
+    Ok(vec![0; len])
+}
+
 /// Returns whether `len` bytes at `addr` lie within one page and are not empty.
 fn within_one_page(addr: usize, len: usize) -> bool {
     len != 0
@@ -347,9 +356,9 @@ impl Process {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unreadable`] when the first byte is unreadable, or a fatal error when the process is out of reach.
+    /// Returns [`Error::Unreadable`] when the first byte is unreadable, [`Error::Invalid`] for more bytes than fit in memory, or a fatal error when the process is out of reach.
     pub fn read_bytes(&self, addr: usize, len: usize) -> Result<Vec<u8>> {
-        let mut buf = vec![0u8; len];
+        let mut buf = zeroed(len)?;
         let n = sys::read(self.pid, addr, &mut buf).map_err(|e| self.os_error(addr, e))?;
         buf.truncate(n);
         Ok(buf)
