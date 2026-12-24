@@ -14,6 +14,10 @@ serde = ["dep:serde"]
 
 [[bench]]
 harness = false
+name = "filter"
+
+[[bench]]
+harness = false
 name = "write"
 
 [dependencies]

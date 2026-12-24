@@ -302,7 +302,11 @@ impl Value {
 
     /// Returns bitwise equality, so NaN equals itself and 0.0 differs from -0.0.
     fn same_bits(self, other: Value) -> bool {
-        self.to_bytes() == other.to_bytes()
+        match (self, other) {
+            (Value::F32(a), Value::F32(b)) => a.to_bits() == b.to_bits(),
+            (Value::F64(a), Value::F64(b)) => a.to_bits() == b.to_bits(),
+            _ => self == other,
+        }
     }
 
     fn partial_cmp_num(self, other: Value) -> Option<Ordering> {
@@ -515,8 +519,9 @@ mod tests {
         assert!(!Cond::Delta(Value::U8(1)).matches(Some(Value::U8(5)), Value::U8(4)));
         assert!(Cond::Delta(Value::F32(0.1)).matches(Some(Value::F32(1.0)), Value::F32(1.1)));
         let nan = Value::F32(f32::NAN);
-        // Bitwise, so NaN equals NaN here.
+        // Bitwise, so NaN equals NaN here and the two zeros differ.
         assert!(Cond::Unchanged.matches(Some(nan), nan));
+        assert!(Cond::Changed.matches(Some(Value::F64(0.0)), Value::F64(-0.0)));
         assert!(!Cond::Eq(nan).matches(None, nan));
         let range = |a, b| Cond::Range { min: a, max: b };
         assert!(range(two, one).validate(ValueType::I32).is_err());
