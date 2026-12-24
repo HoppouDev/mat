@@ -20,7 +20,7 @@ use crate::args::{
     SigArgs, Target, TargetArgs, WatchArgs, WriteArgs, shell_word,
 };
 use crate::files::{replace_private, with_suffix, write_beside};
-use crate::output::{SHOW, hexdump, joined, print_json, readable, report, with_progress};
+use crate::output::{SHOW, hexdump, joined, outln, print_json, readable, report, with_progress};
 use crate::session::{self, Session, new_snapshot_path};
 
 /// How results are printed.
@@ -76,7 +76,7 @@ pub(crate) fn maps(ctx: &Ctx, a: &TargetArgs) -> anyhow::Result<()> {
     }
     for r in &regions {
         let size = r.end - r.start;
-        println!(
+        outln!(
             "{:#014x}-{:#014x} {} {size:>10} {}",
             r.start,
             r.end,
@@ -103,7 +103,7 @@ pub(crate) fn modules(ctx: &Ctx, a: &TargetArgs) -> anyhow::Result<()> {
     }
     for m in &mods {
         let size = m.end - m.base;
-        println!("{:#014x} {size:>10} {}", m.base, m.name());
+        outln!("{:#014x} {size:>10} {}", m.base, m.name());
     }
     Ok(())
 }
@@ -120,7 +120,7 @@ pub(crate) fn ps(ctx: &Ctx, a: &PsArgs) -> anyhow::Result<()> {
         return Ok(());
     }
     for p in shown {
-        println!("{:>7}  {:<16} {}", p.pid, p.name, p.cmdline.join(" "));
+        outln!("{:>7}  {:<16} {}", p.pid, p.name, p.cmdline.join(" "));
     }
     Ok(())
 }
@@ -137,7 +137,7 @@ pub(crate) fn read(ctx: &Ctx, a: &ReadArgs) -> anyhow::Result<()> {
             if ctx.json() {
                 print_json(&json!({"address": hex(at), "type": ty.name(), "values": vals}));
             } else {
-                println!("{}", joined(&vals));
+                outln!("{}", joined(&vals));
             }
         }
         None => {
@@ -188,7 +188,7 @@ pub(crate) fn inspect(ctx: &Ctx, a: &InspectArgs) -> anyhow::Result<()> {
         return Ok(());
     }
     for (off, hex, what) in rows {
-        println!("+{off:#06x}  {hex}  {what}");
+        outln!("+{off:#06x}  {hex}  {what}");
     }
     Ok(())
 }
@@ -224,7 +224,7 @@ pub(crate) fn disasm(ctx: &Ctx, a: &DisasmArgs) -> anyhow::Result<()> {
     }
     for (i, bytes, label) in rows {
         let label = label.map(|l| format!("  ; {l}")).unwrap_or_default();
-        println!("{:#014x}  {bytes:<29} {}{label}", i.addr, i.text);
+        outln!("{:#014x}  {bytes:<29} {}{label}", i.addr, i.text);
     }
     Ok(())
 }
@@ -240,7 +240,7 @@ pub(crate) fn write(ctx: &Ctx, a: &WriteArgs) -> anyhow::Result<()> {
     if ctx.json() {
         print_json(&json!({"address": hex(at), "old": old, "new": new}));
     } else {
-        println!("{at:#014x} {old} -> {new}");
+        outln!("{at:#014x} {old} -> {new}");
     }
     Ok(())
 }
@@ -267,7 +267,7 @@ pub(crate) fn dump(ctx: &Ctx, a: &DumpArgs) -> anyhow::Result<()> {
 pub(crate) fn offset(a: &OffsetArgs) -> anyhow::Result<()> {
     let file = &a.file;
     let mut f = File::open(file).with_context(|| format!("opening {}", file.display()))?;
-    println!("{:#x}", mat::offset_to_addr(&mut f, a.offset as u64)?);
+    outln!("{:#x}", mat::offset_to_addr(&mut f, a.offset as u64)?);
     Ok(())
 }
 
@@ -370,7 +370,7 @@ pub(crate) fn find(ctx: &Ctx, a: &FindArgs) -> anyhow::Result<()> {
         print_json(&json!(rows));
     } else {
         for &a in &hits {
-            println!("{a:#014x}  {}", label(a).unwrap_or_default());
+            outln!("{a:#014x}  {}", label(a).unwrap_or_default());
         }
         tracing::info!("{} matches", hits.len());
     }
@@ -406,9 +406,9 @@ pub(crate) fn sig(ctx: &Ctx, a: &SigArgs) -> anyhow::Result<()> {
             match to {
                 Some(t) => {
                     let tl = module_label(&mods, t).unwrap_or_default();
-                    println!("{label}  {addr:#014x} -> {t:#014x}  {tl}");
+                    outln!("{label}  {addr:#014x} -> {t:#014x}  {tl}");
                 }
-                None => println!("{label}  {addr:#014x}"),
+                None => outln!("{label}  {addr:#014x}"),
             }
         }
     }
@@ -453,7 +453,7 @@ pub(crate) fn makesig(ctx: &Ctx, a: &MakesigArgs) -> anyhow::Result<()> {
     }
     for (s, command) in rows {
         let label = module_label(&mods, s.anchor).unwrap_or_else(|| hex(s.anchor));
-        println!("{label}  {}\n  {command}", s.pattern);
+        outln!("{label}  {}\n  {command}", s.pattern);
     }
     Ok(())
 }
@@ -507,9 +507,9 @@ pub(crate) fn watch(ctx: &Ctx, a: &WatchArgs) -> anyhow::Result<()> {
                         Err(err) => json!({"address": e.to_string(), "error": err}),
                     })
                     .collect();
-                println!("{}", json!(rows));
+                outln!("{}", json!(rows));
             } else {
-                println!("{}", text.join("  |  "));
+                outln!("{}", text.join("  |  "));
             }
             last = text;
         }
@@ -547,7 +547,7 @@ pub(crate) fn refs(ctx: &Ctx, a: &RefsArgs) -> anyhow::Result<()> {
     } else {
         for (m, loc, ptr) in &hits {
             let m = m.as_deref().unwrap_or("");
-            println!("{loc:#014x} -> {ptr:#014x} +{:#x}  {m}", addr - ptr);
+            outln!("{loc:#014x} -> {ptr:#014x} +{:#x}  {m}", addr - ptr);
         }
         let statics = hits.iter().filter(|(m, ..)| m.is_some()).count();
         tracing::info!("{} pointers ({statics} static)", hits.len());
@@ -617,7 +617,7 @@ fn save_chains(ctx: &Ctx, paths: &[Expr], out: &Path) -> anyhow::Result<()> {
         );
     } else {
         for l in lines.iter().take(SHOW) {
-            println!("{l}");
+            outln!("{l}");
         }
         tracing::info!("saved to {}", out.display());
     }
@@ -636,9 +636,9 @@ pub(crate) fn resolve(ctx: &Ctx, a: &ResolveArgs) -> anyhow::Result<()> {
         print_json(&json!({"path": path, "address": hex(at), "values": vals}));
     } else {
         for (i, a) in path.iter().enumerate() {
-            println!("{}{a:#014x}", if i == 0 { "" } else { "-> " });
+            outln!("{}{a:#014x}", if i == 0 { "" } else { "-> " });
         }
-        println!("{}", joined(&vals));
+        outln!("{}", joined(&vals));
     }
     Ok(())
 }

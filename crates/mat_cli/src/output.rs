@@ -1,5 +1,7 @@
 //! Printing results as text or as JSON.
 
+use std::fmt::Arguments;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -43,9 +45,31 @@ pub(crate) fn hexdump(base: usize, data: &[u8], runs: &[(usize, usize)]) {
             })
             .collect();
         // A full row of hex is 16 bytes of two digits with spaces between them.
-        println!("{:#014x}  {:<47}  {ascii}", base + row * ROW, hex.join(" "));
+        outln!("{:#014x}  {:<47}  {ascii}", base + row * ROW, hex.join(" "));
     }
 }
+
+/// Prints one line to stdout, for [`outln`].
+///
+/// A reader that has seen enough, such as `head`, closes the pipe, which ends the command quietly.
+pub(crate) fn print_line(line: Arguments<'_>) {
+    if let Err(e) = writeln!(std::io::stdout().lock(), "{line}") {
+        if e.kind() == ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        // Nothing can be printed any more, so only the log and the exit code can tell.
+        tracing::error!("writing to stdout: {e}");
+        std::process::exit(1);
+    }
+}
+
+/// Prints as `println!` does, but ends the command when stdout is closed instead of panicking.
+macro_rules! outln {
+    ($($arg:tt)*) => {
+        $crate::output::print_line(format_args!($($arg)*))
+    };
+}
+pub(crate) use outln;
 
 /// Joins values with two spaces.
 pub(crate) fn joined(vals: &[Value]) -> String {
@@ -55,7 +79,7 @@ pub(crate) fn joined(vals: &[Value]) -> String {
 
 /// Prints `v` as indented JSON.
 pub(crate) fn print_json(v: &Json) {
-    println!("{v:#}");
+    outln!("{v:#}");
 }
 
 /// Runs `f` with a progress that is logged to stderr each second until `f` returns.
@@ -94,7 +118,7 @@ pub(crate) fn report(s: &Session, path: &Path, format: Format) -> anyhow::Result
     } else {
         if s.cands.len() <= SHOW {
             for (addr, v) in shown {
-                println!("{addr:#014x} {v}");
+                outln!("{addr:#014x} {v}");
             }
         }
         let kind = if s.snapshot.is_some() {
