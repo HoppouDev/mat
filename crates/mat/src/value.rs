@@ -77,6 +77,15 @@ impl ValueType {
         matches!(self, ValueType::F32 | ValueType::F64)
     }
 
+    /// Returns at least half the gap between floats of this type near `x`, the most that rounding a sum to it adds.
+    fn half_step(self, x: f64) -> f64 {
+        let epsilon = match self {
+            ValueType::F32 => f32::EPSILON.into(),
+            _ => f64::EPSILON,
+        };
+        x * epsilon / 2.0
+    }
+
     /// Decodes a value of this type from the start of `b`, in native byte order.
     ///
     /// # Panics
@@ -316,7 +325,7 @@ impl fmt::Display for Value {
 }
 
 /// How far a float delta may stray, relative to the delta or to 1, whichever is larger.
-// Float sums round, so an exact compare would miss most real changes, and 0.01% still tells close values apart.
+// A target may add a delta in several rounded steps, and 0.01% still tells close values apart.
 const DELTA_TOLERANCE: f64 = 1e-4;
 
 /// A condition on a candidate's previous and current value.
@@ -347,7 +356,7 @@ pub enum Cond {
     Decreased,
     /// Value is the last value plus this, wrapping for integers.
     ///
-    /// Floats match within 0.01%.
+    /// Floats match within 0.01%, or within the rounding of a value too large to hold the sum exactly.
     Delta(Value),
 }
 
@@ -388,7 +397,7 @@ impl Cond {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Invalid`] for a value of another type, a NaN bound or an empty range.
+    /// Returns [`Error::Invalid`] for a value of another type, a NaN bound, an empty range or a delta that is not finite.
     pub fn validate(&self, ty: ValueType) -> Result<()> {
         let check = |v: &Value| {
             if v.ty() == ty {
@@ -398,7 +407,16 @@ impl Cond {
             }
         };
         match self {
-            Cond::Eq(v) | Cond::Delta(v) => check(v),
+            Cond::Eq(v) => check(v),
+            Cond::Delta(v) => {
+                check(v)?;
+                match v.num() {
+                    Num::Float(d) if !d.is_finite() => {
+                        Err(Error::Invalid(format!("{v} can't be a delta")))
+                    }
+                    _ => Ok(()),
+                }
+            }
             Cond::Ne(v) | Cond::Gt(v) | Cond::Lt(v) => {
                 check(v)?;
                 match v.partial_cmp_num(*v) {
@@ -444,7 +462,11 @@ impl Cond {
                     (n - o - d).rem_euclid(1i128 << (8 * new.ty().size())) == 0
                 }
                 (Num::Float(n), Num::Float(o), Num::Float(d)) => {
-                    ((n - o) - d).abs() <= d.abs().max(1.0) * DELTA_TOLERANCE
+                    // The last value and the delta rarely add up to a value the type can hold.
+                    let rounding = new.ty().half_step(n.abs().max(o.abs()));
+                    // Half the delta keeps a tiny one apart from no change at all.
+                    let drift = (d.abs().max(1.0) * DELTA_TOLERANCE).min(d.abs() / 2.0);
+                    n.is_finite() && o.is_finite() && ((n - o) - d).abs() <= drift.max(rounding)
                 }
                 _ => false,
             },
@@ -509,6 +531,31 @@ mod tests {
         assert!(Cond::Ne(nan).validate(ValueType::F32).is_err());
         assert!(Cond::Gt(Value::F32(1.0)).validate(ValueType::F32).is_ok());
         assert!(!Cond::Gt(Value::F32(1.0)).matches(None, nan));
+    }
+
+    #[test]
+    fn float_deltas_match_rounded_sums_but_not_unchanged_values() {
+        for delta in [0.1f32, -0.1, 0.25, 1.0, -37.5, 0.00005] {
+            let cond = Cond::Delta(Value::F32(delta));
+            for old in [0.3f32, 100.7, 8192.0, 12345.678, 400_000.03] {
+                let (new, old_value) = (old + delta, Value::F32(old));
+                let changed = cond.matches(Some(old_value), Value::F32(new));
+                assert!(changed, "{old} + {delta}");
+                if new != old {
+                    let same = cond.matches(Some(old_value), old_value);
+                    assert!(!same, "{old} matched {delta} unchanged");
+                }
+            }
+        }
+        let tenth = Cond::Delta(Value::F64(0.1));
+        assert!(tenth.matches(Some(Value::F64(1e12)), Value::F64(1e12 + 0.1)));
+        for (old, new) in [(5.0, f64::INFINITY), (f64::INFINITY, 5.0)] {
+            assert!(!tenth.matches(Some(Value::F64(old)), Value::F64(new)));
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let cond = Cond::Delta(Value::F32(bad));
+            assert!(cond.validate(ValueType::F32).is_err(), "{bad}");
+        }
     }
 
     #[test]
