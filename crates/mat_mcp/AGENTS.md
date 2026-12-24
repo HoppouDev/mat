@@ -69,6 +69,7 @@ The cap limits what a call returns, not what it reads, so `make_signature` and `
 
 The scan lives in memory, like the CLI's session file: the current step and five to undo, each a candidate list or a snapshot file.
 `filter` borrows the current step's list, so steps are never copied, and a snapshot becomes a list once at most 100 000 candidates are left.
+A new scan drops the steps of the one before it.
 A filter refuses a process whose start time changed, because a new process reused the pid.
 Snapshots live in a temp dir only the user can read, one per search.
 A snapshot file is deleted when its step leaves the history, and the dir when the server exits.

@@ -160,13 +160,18 @@ impl Live {
 
     /// Sends a call and returns what the tool returned, failing on a tool error.
     pub(crate) fn ok(&mut self, name: &str, args: Json) -> Json {
+        let (out, is_error) = self.call(name, args);
+        assert!(!is_error, "{name}: {out}");
+        out
+    }
+
+    /// Sends a call and returns what the tool returned, and whether it was an error.
+    pub(crate) fn call(&mut self, name: &str, args: Json) -> (Json, bool) {
         use std::io::{BufRead, Write};
         writeln!(self.input.as_mut().unwrap(), "{}", call(1, name, args)).unwrap();
         let mut line = String::new();
         self.output.read_line(&mut line).unwrap();
-        let (out, is_error) = output(&serde_json::from_str(&line).unwrap());
-        assert!(!is_error, "{name}: {out}");
-        out
+        output(&serde_json::from_str(&line).unwrap())
     }
 }
 
@@ -226,6 +231,9 @@ fn scans_filter_and_undo_in_own_memory() {
     // An unknown value goes through a snapshot file first.
     let snap = s.ok("scan_start", json!({"type": "u32", "condition": "unknown"}));
     assert_eq!(snap["snapshot"], true);
+    // The new scan replaced the old one, so there is nothing to undo.
+    let (undone, is_error) = s.call("scan_undo", json!({}));
+    assert!(is_error, "{undone}");
     SCANNED.store(0x5ca1_ab20, Ordering::SeqCst);
     s.ok("scan_filter", json!({"condition": "changed"}));
     let found = s.ok(

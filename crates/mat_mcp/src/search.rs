@@ -94,6 +94,12 @@ impl Search {
             .context("no scan yet, so start one with scan_start")
     }
 
+    /// Makes `step` the only one, since undo must not lead back to another scan.
+    fn replace(&mut self, step: Step) -> anyhow::Result<&Step> {
+        self.steps.clear();
+        self.push(step)
+    }
+
     /// Makes `step` current, dropping the oldest beyond the history.
     fn push(&mut self, step: Step) -> anyhow::Result<&Step> {
         self.steps.push(step);
@@ -130,7 +136,7 @@ impl Search {
         Ok(dir.join(format!("snap-{}", self.made)))
     }
 
-    /// Starts a new scan: the values matching `cond`, or a snapshot when there is none.
+    /// Replaces the scan with a new one: the values matching `cond`, or a snapshot when there is none.
     pub(crate) fn start(
         &mut self,
         p: &Process,
@@ -154,7 +160,7 @@ impl Search {
                 step.snapshot = Some(snap);
             }
         }
-        self.push(step)
+        self.replace(step)
     }
 
     /// Narrows the current step into a new one.
