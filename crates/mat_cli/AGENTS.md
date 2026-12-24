@@ -57,6 +57,7 @@ Each `filter` narrows the snapshot until at most 100 000 candidates are left, th
 The session is written to `<file>.tmp` and renamed over the old one, so a failed write keeps the previous candidates.
 A permission error, an exited process, or an empty range aborts `scan`/`filter` before the file is written.
 Addresses that became unreadable (freed memory) are dropped silently.
+Dumps, snapshots and sessions hold the target's memory, so `files.rs` creates them with mode 600 on Unix.
 
 ## Binary
 

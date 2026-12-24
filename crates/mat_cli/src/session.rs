@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use mat::{Cand, Pid, Process, ValueType};
 
+use crate::files::create_private;
+
 /// The header's start, with the format version.
 const MAGIC: &str = "# mat 2";
 /// Sessions kept for undo besides the current one.
@@ -43,8 +45,7 @@ impl Session {
     /// Saves the session through `<path>.tmp`, so a failed write keeps the old session.
     pub(crate) fn save(&self, path: &Path) -> anyhow::Result<()> {
         let tmp = with_suffix(path, ".tmp");
-        let file = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
-        let mut out = BufWriter::new(file);
+        let mut out = BufWriter::new(create_private(&tmp)?);
         write!(out, "{MAGIC} pid={} type={}", self.pid, self.ty)?;
         if let Some(t) = self.start {
             write!(out, " start={t}")?;

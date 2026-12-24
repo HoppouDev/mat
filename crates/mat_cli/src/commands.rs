@@ -18,6 +18,7 @@ use crate::args::{
     OffsetArgs, PsArgs, PtrscanArgs, ReadArgs, RefsArgs, ResolveArgs, ScanCmd, SessionArgs,
     SigArgs, Target, TargetArgs, WatchArgs, WriteArgs, shell_word,
 };
+use crate::files::create_private;
 use crate::output::{SHOW, hexdump, joined, print_json, readable, report, with_progress};
 use crate::session::{self, Session, new_snapshot_path, push_history, with_suffix};
 
@@ -246,7 +247,7 @@ pub(crate) fn write(ctx: &Ctx, a: &WriteArgs) -> anyhow::Result<()> {
 /// Dumps every readable region.
 pub(crate) fn dump(ctx: &Ctx, a: &DumpArgs) -> anyhow::Result<()> {
     let out = &a.out;
-    let mut file = File::create(out).with_context(|| format!("creating {}", out.display()))?;
+    let mut file = create_private(out)?;
     let p = ctx.open(&a.target)?;
     let total = with_progress(|progress| {
         let opts = ScanOptions {
@@ -288,8 +289,7 @@ pub(crate) fn scan(ctx: &Ctx, a: &ScanCmd) -> anyhow::Result<()> {
             Some(cond) => s.cands = p.scan(ty, &cond, &opts)?,
             None => {
                 let snap = new_snapshot_path(path);
-                let mut file =
-                    File::create(&snap).with_context(|| format!("creating {}", snap.display()))?;
+                let mut file = create_private(&snap)?;
                 p.dump(&opts, &mut file)?;
                 s.snapshot = Some(snap);
             }
@@ -314,8 +314,7 @@ pub(crate) fn filter(ctx: &Ctx, a: &FilterCmd) -> anyhow::Result<()> {
             let next = with_suffix(&snap, ".tmp");
             let mut input =
                 File::open(&snap).with_context(|| format!("opening {}", snap.display()))?;
-            let mut out =
-                File::create(&next).with_context(|| format!("creating {}", next.display()))?;
+            let mut out = create_private(&next)?;
             let kept = with_progress(|progress| {
                 let opts = ScanOptions {
                     align: s.align,

@@ -8,6 +8,7 @@ use clap::Parser;
 
 mod args;
 mod commands;
+mod files;
 mod output;
 mod session;
 

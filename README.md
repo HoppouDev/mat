@@ -109,7 +109,8 @@ Every printed signature was checked to match once and lead back to the address.
 `--json` prints results as JSON and logs go to stderr.
 
 > [!CAUTION]
-> Dump and snapshot files contain the target's memory, which can include credentials.
+> Dump, snapshot and session files contain the target's memory, which can include credentials.
+> On Linux `mat` creates them readable only by you, so files made with `sudo mat` belong to root.
 
 ## Library
 
