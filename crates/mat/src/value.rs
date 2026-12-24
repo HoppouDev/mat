@@ -121,18 +121,16 @@ impl ValueType {
             ValueType::F64 => return Ok(Value::F64(s.parse().map_err(not)?)),
             _ => {}
         }
-        let (neg, digits) = match s.strip_prefix('-') {
-            Some(rest) => (true, rest),
-            None => (false, s),
-        };
-        let mag = match digits
-            .strip_prefix("0x")
-            .or_else(|| digits.strip_prefix("0X"))
-        {
-            Some(hex) => i128::from_str_radix(hex, 16),
-            None => digits.parse::<i128>(),
+        let neg = s.starts_with('-');
+        let unsigned = s.strip_prefix(['-', '+']).unwrap_or(s);
+        let hex = (unsigned.strip_prefix("0x")).or_else(|| unsigned.strip_prefix("0X"));
+        let (digits, radix) = hex.map_or((unsigned, 10), |hex| (hex, 16));
+        // The parser below takes a sign itself, so `--5` would read as 5.
+        if digits.starts_with(['-', '+']) {
+            return Err(bad(format!("not a {}: misplaced sign", self.name())));
         }
-        .map_err(|e| bad(format!("not a {}: {e}", self.name())))?;
+        let mag = i128::from_str_radix(digits, radix)
+            .map_err(|e| bad(format!("not a {}: {e}", self.name())))?;
         let v = if neg { -mag } else { mag };
         let out = || bad(format!("out of range for {}", self.name()));
         Ok(match self {
@@ -499,6 +497,10 @@ mod tests {
         }
         assert_eq!(ValueType::I16.parse("-0x10").unwrap(), Value::I16(-16));
         assert!(ValueType::U8.parse("256").is_err());
+        assert_eq!(ValueType::I32.parse("+5").unwrap(), Value::I32(5));
+        for bad in ["--5", "-+5", "+-5", "0x-5", "-0x-5", "0x+5", "-", "0x", ""] {
+            assert!(ValueType::I32.parse(bad).is_err(), "{bad:?} parsed");
+        }
         // Parsed as f32 directly, so the shortest text of an f32 reads back as that f32.
         for x in [0.1f32, 16777217.0, f32::MIN_POSITIVE, 3.4028235e38] {
             assert_eq!(ValueType::F32.parse(&x.to_string()).unwrap(), Value::F32(x));
@@ -545,7 +547,7 @@ mod tests {
         assert_eq!(wrap(ValueType::U8, "-0x1").unwrap(), Value::U8(255));
         assert_eq!(wrap(ValueType::U16, "-65535").unwrap(), Value::U16(1));
         assert_eq!(wrap(ValueType::U64, "-1").unwrap(), Value::U64(u64::MAX));
-        for bad in ["256", "300", "-256", "-300", "x"] {
+        for bad in ["256", "300", "-256", "-300", "--1", "x"] {
             assert!(wrap(ValueType::U8, bad).is_err(), "{bad} wrapped");
         }
         assert!(wrap(ValueType::I8, "-129").is_err());
