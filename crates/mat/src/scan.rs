@@ -103,9 +103,10 @@ impl ScanOptions {
 
     pub(crate) fn align_for(&self, size: usize) -> Result<usize> {
         let align = self.align.unwrap_or(size);
-        if align == 0 || align > size {
+        // Another step would not divide a page, so candidates would shift at each piece of a region.
+        if !align.is_power_of_two() || align > size {
             return Err(Error::Invalid(format!(
-                "alignment must be between 1 and the value size ({size}), not {align}"
+                "alignment must be a power of two up to the value size ({size}), not {align}"
             )));
         }
         Ok(align)
@@ -356,11 +357,13 @@ impl Process {
                 pattern.len() - 1,
                 opts.progress(),
                 |base, buf, starts| {
-                    // Regions are page-aligned, so matches align as their addresses do.
                     let before = hits.len();
+                    let Some(aligned) = base.checked_next_multiple_of(align) else {
+                        return Ok(());
+                    };
                     hits.extend(
                         pattern
-                            .find_all(buf, starts, align)
+                            .find_all(buf, aligned - base..starts, align)
                             .into_iter()
                             .map(|i| base + i),
                     );

@@ -1,6 +1,7 @@
 //! Byte patterns with wildcards, for pattern and signature searches.
 
 use std::fmt;
+use std::ops::Range;
 use std::str::FromStr;
 
 use crate::error::ParseError;
@@ -70,8 +71,8 @@ impl Pattern {
         fits(&self.0, b)
     }
 
-    /// Returns the match starts in `b` below `limit`, at multiples of `align`.
-    pub(crate) fn find_all(&self, b: &[u8], limit: usize, align: usize) -> Vec<usize> {
+    /// Returns the match starts in `b` that lie in `starts`, every `align` bytes from its first.
+    pub(crate) fn find_all(&self, b: &[u8], starts: Range<usize>, align: usize) -> Vec<usize> {
         // Anchoring on the first fixed byte rejects most positions with one compare.
         let (anchor, byte) = self
             .0
@@ -80,8 +81,8 @@ impl Pattern {
             .find_map(|(i, p)| Some((i, (*p)?)))
             .expect("Pattern::parse_hex and find_pattern reject all-wildcard patterns");
         let mut hits = Vec::new();
-        let mut i = 0;
-        while i < limit && i + self.0.len() <= b.len() {
+        let mut i = starts.start;
+        while i < starts.end && i + self.0.len() <= b.len() {
             if b[i + anchor] == byte && self.matches(&b[i..]) {
                 hits.push(i);
             }
@@ -125,8 +126,8 @@ mod tests {
         assert!(p.matches(&[0x48, 0x8b, 0xff, 0x05, 0x00]));
         assert!(!p.matches(&[0x48, 0x8b, 0xff]));
         let hay = [0, 0x48, 0x8b, 1, 5, 0x48, 0x8b, 2, 5];
-        assert_eq!(p.find_all(&hay, hay.len(), 1), vec![1, 5]);
-        assert_eq!(p.find_all(&hay, 5, 1), vec![1]);
+        assert_eq!(p.find_all(&hay, 0..hay.len(), 1), vec![1, 5]);
+        assert_eq!(p.find_all(&hay, 0..5, 1), vec![1]);
         for bad in ["", "?? ??", "4", "zz", "123"] {
             assert!(Pattern::parse_hex(bad).is_err(), "{bad:?}");
         }

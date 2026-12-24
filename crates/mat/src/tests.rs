@@ -113,6 +113,13 @@ fn scan_and_filter_track_a_changing_value() {
             .is_err()
     );
 
+    // A step of three would shift the candidates at each piece of a region.
+    let odd = ScanOptions {
+        align: Some(3),
+        ..Default::default()
+    };
+    assert!(p.scan(ValueType::F32, &near, &odd).is_err());
+
     // Conditions and types are checked even with no candidates left.
     let backwards = Cond::Range {
         min: f(5.0),
@@ -444,6 +451,18 @@ fn patterns_and_signatures_are_found_in_own_memory() {
             .unwrap()
             .contains(&(at + 15))
     );
+
+    // An alignment above the page size counts from address zero, not from the region.
+    let big = vec![0x5au8; 1 << 16];
+    let by_address = ScanOptions {
+        align: Some(0x4000),
+        ..Default::default()
+    };
+    let hits = p
+        .find_pattern(&Pattern::bytes(&[0x5a; 64]), &by_address)
+        .unwrap();
+    assert!(hits.len() >= 3 && hits.iter().all(|a| a % 0x4000 == 0));
+    std::hint::black_box(&big);
 
     // MARKER lives in the test binary's read-only data.
     let exe = exe_name();
