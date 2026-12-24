@@ -13,6 +13,8 @@ use crate::files::{with_suffix, write_beside};
 
 /// The header's start, with the format version.
 const MAGIC: &str = "# mat 2";
+/// The header's last key, whose file name runs to the end of the line because it can hold spaces.
+const SNAPSHOT_KEY: &str = " snapshot=";
 /// Sessions kept for undo besides the current one.
 // Five steps cover a typical scan, filter, filter, filter, filter run.
 const HISTORY: usize = 5;
@@ -65,7 +67,10 @@ impl Session {
         if let Some(s) = &self.snapshot {
             // Stored as a file name, since the snapshot sits next to the session.
             let name = s.file_name().context("snapshot path has no file name")?;
-            write!(out, " snapshot={}", name.to_string_lossy())?;
+            let name = (name.to_str())
+                .filter(|n| !n.contains(['\n', '\r']))
+                .with_context(|| format!("{name:?} can't be stored in a session"))?;
+            write!(out, "{SNAPSHOT_KEY}{name}")?;
         }
         writeln!(out)?;
         for (addr, v) in &self.cands {
@@ -86,10 +91,10 @@ impl Session {
     fn parse(text: &str, path: &Path) -> anyhow::Result<Session> {
         let mut lines = text.lines();
         let header = lines.next().unwrap_or_default();
-        let Some(fields) = header.strip_prefix(MAGIC) else {
+        let Some((fields, snapshot)) = split_header(header) else {
             bail!("not a mat session (files from older versions of mat need a new scan)");
         };
-        let (mut pid, mut start, mut ty, mut align, mut snapshot) = (None, None, None, None, None);
+        let (mut pid, mut start, mut ty, mut align) = (None, None, None, None);
         for field in fields.split_whitespace() {
             let (k, v) = field.split_once('=').context("expected key=value")?;
             match k {
@@ -97,7 +102,6 @@ impl Session {
                 "start" => start = Some(v.parse()?),
                 "type" => ty = Some(v.parse::<ValueType>()?),
                 "align" => align = Some(v.parse()?),
-                "snapshot" => snapshot = Some(path.with_file_name(v)),
                 // Keys from a newer mat are skipped.
                 _ => {}
             }
@@ -115,7 +119,7 @@ impl Session {
             start,
             ty,
             align,
-            snapshot,
+            snapshot: snapshot.map(|name| path.with_file_name(name)),
             cands,
         })
     }
@@ -157,17 +161,23 @@ fn generation(path: &Path, n: usize) -> PathBuf {
     with_suffix(path, &format!(".{n}"))
 }
 
+/// Splits a header line into its fields and the snapshot's file name, or gives `None` for another kind of file.
+fn split_header(header: &str) -> Option<(&str, Option<&str>)> {
+    let fields = header.strip_prefix(MAGIC)?;
+    Some(match fields.split_once(SNAPSHOT_KEY) {
+        Some((fields, name)) => (fields, Some(name)),
+        None => (fields, None),
+    })
+}
+
 /// Returns the snapshot a session uses, reading only its header.
 fn snapshot_of(path: &Path) -> Option<PathBuf> {
     let mut header = String::new();
     BufReader::new(File::open(path).ok()?)
         .read_line(&mut header)
         .ok()?;
-    let fields = header.trim_end().strip_prefix(MAGIC)?;
-    let name = fields
-        .split_whitespace()
-        .find_map(|f| f.strip_prefix("snapshot="))?;
-    Some(path.with_file_name(name))
+    let (_, name) = split_header(header.trim_end_matches(['\n', '\r']))?;
+    Some(path.with_file_name(name?))
 }
 
 /// Deletes `snap` unless some session in the history uses it.
@@ -248,6 +258,27 @@ mod tests {
         let ints = Session::parse("# mat 2 pid=1 type=i64\n0x10 -5\n", &path).unwrap();
         assert_eq!(ints.cands, vec![(0x10, Value::I64(-5))]);
         assert!(Session::parse("# mat 2 pid=1 type=u8\n0x10 300\n", &path).is_err());
+    }
+
+    #[test]
+    fn a_session_name_can_hold_spaces() {
+        let dir = std::env::temp_dir().join(format!("mat-cli-spaces-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("my scan =1.txt");
+        let snap = new_snapshot_path(&path);
+        let s = Session {
+            pid: Pid::new(42).unwrap(),
+            start: Some(7),
+            ty: ValueType::U32,
+            align: Some(2),
+            snapshot: Some(snap.clone()),
+            cands: vec![],
+        };
+        s.save(&path).unwrap();
+        let (back, named) = (Session::load(&path).unwrap(), snapshot_of(&path));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(named, Some(snap));
     }
 
     #[test]
