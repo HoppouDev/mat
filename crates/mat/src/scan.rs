@@ -13,7 +13,7 @@ use crate::{Module, PAGE, Process, Region, decode_ptr, find_module};
 pub(crate) const CHUNK: usize = 1 << 20;
 
 /// The default [`ScanOptions::limit`].
-// Ten million hits of 16 bytes each stay well under a gigabyte.
+// Ten million hits of 24 bytes each stay well under a gigabyte.
 pub(crate) const DEFAULT_LIMIT: usize = 10_000_000;
 
 /// Which regions a scan reads.
@@ -52,9 +52,14 @@ impl Default for ScanOptions {
     }
 }
 
+/// Counts `n` more hits across all threads and returns whether that makes more than `limit`.
+pub(crate) fn exceeds(found: &AtomicUsize, n: usize, limit: usize) -> bool {
+    found.fetch_add(n, Ordering::Relaxed) + n > limit
+}
+
 /// Fails once more than `limit` hits were found across all threads.
 fn count_hits(found: &AtomicUsize, n: usize, limit: usize) -> Result<()> {
-    if found.fetch_add(n, Ordering::Relaxed) + n > limit {
+    if exceeds(found, n, limit) {
         return Err(Error::TooMany { limit });
     }
     Ok(())

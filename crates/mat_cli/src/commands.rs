@@ -559,6 +559,7 @@ pub(crate) fn ptrscan(ctx: &Ctx, a: &PtrscanArgs) -> anyhow::Result<()> {
                 limit: a.limit,
                 scope: a.regions.scope(),
                 progress: Some(progress),
+                ..Default::default()
             };
             p.pointer_scan(addr, &opts)
         })?;

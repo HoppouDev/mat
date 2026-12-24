@@ -91,6 +91,7 @@ Growth stops at `int3` padding, but without function bounds a signature can stil
 A pointer stored inside a module image is a static root and ends a path.
 A location already reached by a shorter path is not expanded again, which keeps the search from exploding, but every equally short path is kept.
 The last level reads only module images, since nothing stored elsewhere can start a chain.
+`PtrScanOptions::max_pointers` (10 000 000 by default) caps the pointers held in memory, and a search past it fails with `Error::TooManyPointers`, which names the level.
 Results are `Expr` chains, shortest first, and among equally long ones each static's nearest chain comes before the others.
 Resolving one again later with `resolve_with` is how a chain is checked after a restart.
 Every resolve returns a `Resolved` with the addresses it read pointers from and the final address.

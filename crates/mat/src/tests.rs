@@ -576,6 +576,23 @@ fn pointer_scan_finds_both_fields_that_reach_the_target() {
 }
 
 #[test]
+fn pointer_scan_fails_past_its_pointer_limit() {
+    let p = me();
+    let obj = Box::new([0u8; 0x40]);
+    PTR_LIMITED.store(obj.as_ptr() as usize, Ordering::SeqCst);
+    let opts = PtrScanOptions {
+        max_pointers: 0,
+        ..Default::default()
+    };
+    let err = p.pointer_scan(obj.as_ptr() as usize, &opts).unwrap_err();
+    let expected = matches!(err, Error::TooManyPointers { limit: 0, level: 1 });
+    assert!(expected, "{err}");
+    std::hint::black_box(&obj);
+}
+
+static PTR_LIMITED: AtomicUsize = AtomicUsize::new(1);
+
+#[test]
 #[cfg(target_os = "linux")]
 fn mapped_data_file_is_not_a_module() {
     use nix::sys::mman::{MapFlags, ProtFlags, mmap, munmap};

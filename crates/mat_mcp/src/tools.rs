@@ -322,6 +322,7 @@ impl Tools {
             limit: number(args, "max_chains", defaults.limit)?,
             scope: scope_of(args),
             progress: Some(Arc::clone(progress)),
+            ..defaults
         };
         self.chains = p.pointer_scan(at, &opts)?;
         chains_json(&self.chains, self.chains.len(), args)

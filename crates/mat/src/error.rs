@@ -135,6 +135,16 @@ pub enum Error {
         /// The limit that was passed.
         limit: usize,
     },
+    /// More pointers than `PtrScanOptions::max_pointers`.
+    #[error(
+        "more than {limit} pointers by level {level} of the pointer scan, so use a lower depth or a smaller largest offset"
+    )]
+    TooManyPointers {
+        /// The limit that was passed.
+        limit: usize,
+        /// How many pointers the chains of that level follow.
+        level: usize,
+    },
     /// A local file error, not a problem with the target.
     #[error(transparent)]
     Io(#[from] io::Error),

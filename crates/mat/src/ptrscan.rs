@@ -3,10 +3,11 @@
 use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use crate::error::{Error, Result};
 use crate::progress::{self, Progress};
-use crate::scan::{Scope, read_region, region_bytes};
+use crate::scan::{Scope, exceeds, read_region, region_bytes};
 use crate::{Expr, Module, PAGE, Process, Region, decode_ptr, module_offset};
 
 /// Settings for [`Process::pointer_scan`].
@@ -22,6 +23,8 @@ pub struct PtrScanOptions {
     pub scope: Scope,
     /// Most chains to return.
     pub limit: usize,
+    /// Most pointers to hold in memory before failing with [`Error::TooManyPointers`].
+    pub max_pointers: usize,
     /// Counts bytes read and lets another thread cancel, which keeps the chains found so far.
     pub progress: Option<Arc<Progress>>,
 }
@@ -35,6 +38,8 @@ impl Default for PtrScanOptions {
             scope: Scope::Writable,
             // More chains than this are too many to verify by hand.
             limit: 10_000,
+            // Ten million pointers with their nodes stay under a gigabyte.
+            max_pointers: 10_000_000,
             progress: None,
         }
     }
@@ -152,7 +157,7 @@ impl Process {
     ///
     /// # Errors
     ///
-    /// Returns a fatal error when the process is out of reach, or [`Error::NoModule`] for a missing scope module.
+    /// Returns [`Error::TooManyPointers`] when a level finds more than `opts.max_pointers`, a fatal error when the process is out of reach, or [`Error::NoModule`] for a missing scope module.
     pub fn pointer_scan(&self, target: usize, opts: &PtrScanOptions) -> Result<Vec<Expr>> {
         let mut paths = Vec::new();
         match self.pointer_scan_into(target, opts, &mut paths) {
@@ -177,6 +182,7 @@ impl Process {
             .collect();
         let mut graph = Graph::new(target);
         let mut frontier = vec![0];
+        let found = AtomicUsize::new(0);
         let heap_passes = region_bytes(&regions).saturating_mul(opts.depth.saturating_sub(1));
         progress::start(progress, heap_passes.saturating_add(region_bytes(&images)));
         for level in 1..=opts.depth {
@@ -191,6 +197,8 @@ impl Process {
             let search = Level {
                 keys: &keys,
                 statics: is_last.then_some(mods.as_slice()),
+                found: &found,
+                level,
             };
             let hits = self.pointers_to(&search, if is_last { &images } else { &regions }, opts)?;
             let (statics, heap): (Vec<usize>, Vec<usize>) = (graph.add_level(hits))
@@ -234,6 +242,12 @@ impl Process {
                         if lo == hi || search.statics.is_some_and(skip) {
                             continue;
                         }
+                        if exceeds(search.found, hi - lo, opts.max_pointers) {
+                            return Err(Error::TooManyPointers {
+                                limit: opts.max_pointers,
+                                level: search.level,
+                            });
+                        }
                         hits.extend(keys[lo..hi].iter().map(|&(a, parent)| {
                             let off = a - v;
                             (at, Link { off, parent })
@@ -253,6 +267,10 @@ struct Level<'a> {
     keys: &'a [(usize, usize)],
     /// The modules a pointer must be stored in, when only statics count.
     statics: Option<&'a [Module]>,
+    /// Pointers kept so far by the whole scan.
+    found: &'a AtomicUsize,
+    /// How many pointers the paths of this level follow.
+    level: usize,
 }
 
 /// Appends the chains that start at `statics` and returns whether `paths` reached `limit`.
