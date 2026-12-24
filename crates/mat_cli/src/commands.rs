@@ -4,6 +4,7 @@
 
 use std::fs::File;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use clap::CommandFactory;
@@ -457,6 +458,10 @@ pub(crate) fn makesig(ctx: &Ctx, a: &MakesigArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How long `watch` trusts a module list.
+// A module that moves shows wrong values for at most this long, and loading the list costs a few reads per module.
+const RELOAD_MODULES: Duration = Duration::from_secs(2);
+
 /// Prints the values at every address when any changes.
 ///
 /// Unresolvable pointers are reported and retried.
@@ -464,10 +469,16 @@ pub(crate) fn watch(ctx: &Ctx, a: &WatchArgs) -> anyhow::Result<()> {
     let (exprs, ty, count) = (&a.addr, a.r#type, a.count);
     let p = ctx.open(&a.target)?;
     let mut mods = Vec::new();
+    let mut loaded = Instant::now();
     let mut last = Vec::new();
     loop {
         if !p.is_same_run() {
             bail!("process {} ended and a new process has its pid", p.pid());
+        }
+        // An empty list is loaded again, which finds a module that moved.
+        if loaded.elapsed() >= RELOAD_MODULES {
+            mods.clear();
+            loaded = Instant::now();
         }
         let mut cells = Vec::with_capacity(exprs.len());
         for e in exprs {

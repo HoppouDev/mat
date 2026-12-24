@@ -31,7 +31,7 @@ Wherever an address is taken, it is an address expression such as `0x7f00`, `mod
 | `mat find <target> <pattern>` | Find hex bytes with `??` wildcards, or text with `--text`/`--utf16` |
 | `mat sig <target> <module> <pattern>` | Find a code signature in a module, where `--rip <off>,<len>` resolves a RIP-relative operand, `--abs <off>` an absolute address (32-bit code) |
 | `mat makesig <target> <addr>` | Print verified signatures, as ready `mat sig` commands, for a code address or for a static through the code in its module (`--module` for another) that names it |
-| `mat watch <target> <addr>...` | Print `-n` values of `--type` (default one `f32`) at each address every `--interval-ms` (default 100) whenever any change, re-resolving pointers each time and reloading modules when one is missing, with one JSON line per change under `--json` |
+| `mat watch <target> <addr>...` | Print `-n` values of `--type` (default one `f32`) at each address every `--interval-ms` (default 100) whenever any change, re-resolving pointers each time and reloading modules every 2 seconds and when one is missing, with one JSON line per change under `--json` |
 | `mat refs <target> <addr>` | List pointers into `[addr - max-offset, addr]` (`--max-offset`, default `0x1000`), where ones inside a module print as `module+offset` and sort first |
 | `mat ptrscan <target> <addr>` | Find pointer chains from static addresses to `addr` (`--depth`, default 4, and `--max-offset`, default `0x1000`) and save them to `-o` (default `paths.txt`), or with `--verify` keep only saved chains that still lead to `addr`, such as after a restart |
 | `mat resolve <target> <addr>` | Print each pointer an expression follows, then `-n` values of `--type` at the result |
