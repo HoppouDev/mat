@@ -44,11 +44,13 @@ impl std::fmt::Display for Target {
     }
 }
 
-/// Returns `s` quoted for a shell when it has spaces or quotes.
+/// Returns `s` quoted for a shell unless every character is known to be plain.
+// Process and module names come from the target, so an unquoted `$(...)` could run something when pasted.
 pub(crate) fn shell_word(s: &str) -> String {
-    match s.contains(|c: char| c.is_whitespace() || c == '\'' || c == '"') {
-        true => format!("'{}'", s.replace('\'', r"'\''")),
-        false => s.to_owned(),
+    let is_plain = |c: char| c.is_alphanumeric() || "_-+./:@%,=".contains(c);
+    match !s.is_empty() && s.chars().all(is_plain) {
+        true => s.to_owned(),
+        false => format!("'{}'", s.replace('\'', r"'\''")),
     }
 }
 
@@ -557,6 +559,18 @@ mod tests {
         assert_eq!(watch.addr.len(), 2);
         assert_eq!(watch.interval, Duration::from_millis(100));
         assert!(Cli::try_parse_from(["mat", "watch", "app"]).is_err());
+    }
+
+    #[test]
+    fn names_a_shell_would_read_are_quoted() {
+        for plain in ["app", "libstdc++.so.6", "ld-linux-x86-64.so.2"] {
+            assert_eq!(shell_word(plain), plain);
+        }
+        assert_eq!(shell_word("app(1).exe"), "'app(1).exe'");
+        assert_eq!(shell_word("$(id)"), "'$(id)'");
+        assert_eq!(shell_word("a;b"), "'a;b'");
+        assert_eq!(shell_word("it's"), r"'it'\''s'");
+        assert_eq!(shell_word(""), "''");
     }
 
     #[test]
