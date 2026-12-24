@@ -63,8 +63,37 @@ impl RpcError {
     }
 }
 
-/// The running tool call, so a cancel read by the input thread can reach it.
-type Running = Mutex<Option<(Json, Arc<Progress>)>>;
+/// The requests not answered yet, so a cancel read by the input thread can reach them.
+#[derive(Default)]
+struct Calls {
+    queued: Vec<Json>,
+    running: Option<(Json, Arc<Progress>)>,
+}
+
+impl Calls {
+    /// Takes `id` off the queue and returns its progress, or `None` when it was cancelled while it waited.
+    fn start(&mut self, id: &Json) -> Option<Arc<Progress>> {
+        self.unqueue(id)?;
+        let progress = Arc::new(Progress::default());
+        self.running = Some((id.clone(), Arc::clone(&progress)));
+        Some(progress)
+    }
+
+    /// Cancels the request `id`, whether it runs or waits.
+    fn cancel(&mut self, id: &Json) {
+        match &self.running {
+            Some((current, progress)) if current == id => progress.cancel(),
+            // A cancel that comes after the reply finds nothing, which the spec allows.
+            _ => _ = self.unqueue(id),
+        }
+    }
+
+    /// Removes `id` from the queue, or gives `None` when it is not there.
+    fn unqueue(&mut self, id: &Json) -> Option<Json> {
+        let at = self.queued.iter().position(|q| q == id)?;
+        Some(self.queued.remove(at))
+    }
+}
 
 /// Locks `m`, ignoring poison.
 // A panic while a call runs ends the server, and until then only its last reply is written.
@@ -83,15 +112,15 @@ pub(crate) fn serve<R: BufRead + Send + 'static, W: Write + Send + 'static>(
 ) -> anyhow::Result<W> {
     // Shared with a thread that outlives a panic here, since nothing can interrupt its wait for input.
     let out = Arc::new(Mutex::new(out));
-    let running = Arc::new(Running::default());
+    let calls = Arc::new(Mutex::new(Calls::default()));
     let (send, requests) = channel();
     let reader = {
-        let (out, running) = (Arc::clone(&out), Arc::clone(&running));
-        std::thread::spawn(move || read(input, &out, &running, &send))
+        let (out, calls) = (Arc::clone(&out), Arc::clone(&calls));
+        std::thread::spawn(move || read(input, &out, &calls, &send))
     };
     let mut server = Server {
         out: &out,
-        running: &running,
+        calls: &calls,
         legacy: false,
         tools: Tools::new(allow),
     };
@@ -111,7 +140,7 @@ pub(crate) fn serve<R: BufRead + Send + 'static, W: Write + Send + 'static>(
 fn read<W: Write>(
     input: impl BufRead,
     out: &Mutex<W>,
-    running: &Running,
+    calls: &Mutex<Calls>,
     send: &Sender<Json>,
 ) -> anyhow::Result<()> {
     for line in input.lines() {
@@ -125,21 +154,18 @@ fn read<W: Write>(
                 &failure(&Json::Null, RpcError::new(PARSE_ERROR, e.to_string())),
             ),
             Ok(msg) if msg["method"] == "notifications/cancelled" => {
-                cancel(running, &msg["params"]["requestId"]);
+                lock(calls).cancel(&msg["params"]["requestId"]);
             }
-            Ok(msg) => send.send(msg)?,
+            Ok(msg) => {
+                // Notifications such as notifications/initialized need no reply.
+                if let Some(id) = msg.get("id") {
+                    lock(calls).queued.push(id.clone());
+                    send.send(msg)?;
+                }
+            }
         }
     }
     Ok(())
-}
-
-/// Cancels the running call if it is `id`.
-fn cancel(running: &Running, id: &Json) {
-    if let Some((current, progress)) = lock(running).as_ref()
-        && current == id
-    {
-        progress.cancel();
-    }
 }
 
 /// Writes one message as one line.
@@ -218,7 +244,7 @@ impl<W: Write> Drop for Unanswered<'_, W> {
 /// The state between requests.
 struct Server<'a, W> {
     out: &'a Mutex<W>,
-    running: &'a Running,
+    calls: &'a Mutex<Calls>,
     legacy: bool,
     tools: Tools,
 }
@@ -226,11 +252,14 @@ struct Server<'a, W> {
 impl<W: Write + Send> Server<'_, W> {
     /// Answers one request.
     fn handle(&mut self, req: &Json) {
-        // Notifications such as notifications/initialized need no reply.
-        let Some(id) = req.get("id") else { return };
+        let id = &req["id"];
+        // The spec asks for no reply to a cancelled call.
+        let Some(progress) = lock(self.calls).start(id) else {
+            return;
+        };
         let _unanswered = Unanswered { out: self.out, id };
         let method = req["method"].as_str().unwrap_or_default();
-        match self.dispatch(method, &req["params"], id) {
+        match self.dispatch(method, &req["params"], &progress) {
             Some(Ok(result)) => write(
                 self.out,
                 &json!({"jsonrpc": "2.0", "id": id, "result": result}),
@@ -238,6 +267,7 @@ impl<W: Write + Send> Server<'_, W> {
             Some(Err(e)) => write(self.out, &failure(id, e)),
             None => {}
         }
+        lock(self.calls).running = None;
     }
 
     /// Returns the reply to a request, or `None` for a cancelled call.
@@ -245,7 +275,7 @@ impl<W: Write + Send> Server<'_, W> {
         &mut self,
         method: &str,
         params: &Json,
-        id: &Json,
+        progress: &Arc<Progress>,
     ) -> Option<Result<Json, RpcError>> {
         match method {
             "initialize" => {
@@ -281,7 +311,7 @@ impl<W: Write + Send> Server<'_, W> {
                 }
                 r
             }
-            "tools/call" => match self.call(params, id) {
+            "tools/call" => match self.call(params, progress) {
                 Some(Ok(r)) => r,
                 other => return other,
             },
@@ -297,20 +327,17 @@ impl<W: Write + Send> Server<'_, W> {
     }
 
     /// Runs a tool call.
-    fn call(&mut self, params: &Json, id: &Json) -> Option<Result<Json, RpcError>> {
+    fn call(&mut self, params: &Json, progress: &Arc<Progress>) -> Option<Result<Json, RpcError>> {
         let name = params["name"].as_str().unwrap_or_default();
         let args = match &params["arguments"] {
             Json::Null => &json!({}),
             a => a,
         };
-        let progress = Arc::new(Progress::default());
-        *lock(self.running) = Some((id.clone(), Arc::clone(&progress)));
         let token = params["_meta"].get("progressToken").cloned();
         let tools = &mut self.tools;
-        let outcome = with_ticker(self.out, token, &progress, || {
-            tools.call(name, args, &progress)
+        let outcome = with_ticker(self.out, token, progress, || {
+            tools.call(name, args, progress)
         });
-        *lock(self.running) = None;
         let Some(outcome) = outcome else {
             let e = RpcError::new(INVALID_PARAMS, format!("no tool {name}"));
             return Some(Err(e));
@@ -354,4 +381,27 @@ fn with_ticker<W: Write + Send, T>(
         drop(stop);
         result
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancels_reach_running_and_waiting_calls() {
+        let (first, second, third) = (json!(1), json!("two"), json!(3));
+        let mut calls = Calls {
+            queued: vec![first.clone(), second.clone(), third.clone()],
+            running: None,
+        };
+        let running = calls.start(&first).unwrap();
+        calls.cancel(&second);
+        assert!(!running.is_cancelled());
+        calls.cancel(&first);
+        assert!(running.is_cancelled());
+        assert!(calls.start(&second).is_none());
+        // A cancel for a call that was answered changes nothing.
+        calls.cancel(&json!(99));
+        assert!(calls.start(&third).is_some_and(|p| !p.is_cancelled()));
+    }
 }
