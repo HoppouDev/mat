@@ -10,6 +10,10 @@ use std::str::FromStr;
 use crate::error::{Error, ParseError, Result};
 use crate::{Module, Process, find_module};
 
+/// The most `[`, `+` and `-` one expression may have.
+// Parsing and evaluating recurse for each, and this many use a small part of a thread's 2 MiB stack.
+const MAX_STEPS: usize = 1000;
+
 /// An address, possibly reached through pointers and module bases.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
@@ -34,6 +38,12 @@ impl Expr {
     pub fn parse(s: &str) -> Result<Self, ParseError> {
         let err = |reason: &str| ParseError::new(s, reason);
         let b = s.as_bytes();
+        if b.iter().filter(|c| b"[+-".contains(c)).count() > MAX_STEPS {
+            return Err(ParseError::new(
+                &format!("{}...", s.chars().take(20).collect::<String>()),
+                format!("more than {MAX_STEPS} pointers and offsets"),
+            ));
+        }
         let mut pos = 0;
         let e = expr(b, &mut pos).map_err(err)?;
         skip_ws(b, &mut pos);
@@ -280,6 +290,17 @@ mod tests {
             "\"open",
         ] {
             assert!(Expr::parse(bad).is_err(), "{bad:?} parsed");
+        }
+        // Either shape would overflow the stack if it nested without a limit.
+        let nested = |n: usize| "[".repeat(n) + "0x10" + &"]".repeat(n);
+        let summed = |n: usize| "0x10".to_owned() + &"+1".repeat(n);
+        for long in [nested(1_000_000), summed(1_000_000)] {
+            let err = Expr::parse(&long).unwrap_err().to_string();
+            assert!(err.len() < 200 && err.contains("more than"), "{err}");
+        }
+        for fits in [nested(MAX_STEPS), summed(MAX_STEPS)] {
+            let e = Expr::parse(&fits).unwrap();
+            assert_eq!(Expr::parse(&e.to_string()).unwrap(), e);
         }
         assert!(!Expr::parse("[0x10]+8").unwrap().uses_modules());
         assert_eq!(parse_number("0x31c").unwrap(), 0x31c);
