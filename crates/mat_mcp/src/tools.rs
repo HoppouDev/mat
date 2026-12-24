@@ -300,6 +300,8 @@ impl Tools {
             "disassemble" => disassemble(allow, args),
             "find_code_refs" => find_code_refs(allow, args, progress),
             "make_signature" => make_signature(allow, args, progress),
+            #[cfg(test)]
+            "panic" => panic!("a bug in a tool"),
             _ => return None,
         })
     }

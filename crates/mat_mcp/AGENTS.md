@@ -23,7 +23,8 @@ It serves two protocol eras, as the 2026-07-28 spec allows:
   Results carry `resultType: "complete"` and `serverInfo` in `_meta`, and `tools/list` and `server/discover` add `ttlMs` and `cacheScope`.
 - 2025-11-25: `initialize` answers with `protocolVersion: "2025-11-25"` and switches the process to legacy semantics, where requests carry no version `_meta` and `ping` works.
 
-A stdin reader thread hands requests to one worker that runs them in order.
+A stdin reader thread hands requests to the main thread, which runs them in order.
+A panic in a call answers it with `-32603` and ends the process, even while the reader waits for input.
 `notifications/cancelled` cancels the running call's `Progress`, and that call gets no reply.
 When a call carries `_meta.progressToken`, the server sends `notifications/progress` at most every 500 ms, only when the count grew.
 

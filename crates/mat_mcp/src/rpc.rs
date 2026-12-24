@@ -3,7 +3,7 @@
 //! It serves 2026-07-28 clients statelessly and 2025-11-25 clients after `initialize`.
 
 use std::io::{BufRead, Write};
-use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -28,6 +28,8 @@ const INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
 const PARSE_ERROR: i64 = -32700;
 /// JSON-RPC's code for an unknown method.
 const METHOD_NOT_FOUND: i64 = -32601;
+/// JSON-RPC's code for a failure inside the server.
+const INTERNAL_ERROR: i64 = -32603;
 /// JSON-RPC's code for bad parameters.
 const INVALID_PARAMS: i64 = -32602;
 /// MCP's code for a protocol version this server does not speak.
@@ -65,7 +67,7 @@ impl RpcError {
 type Running = Mutex<Option<(Json, Arc<Progress>)>>;
 
 /// Locks `m`, ignoring poison.
-// A panic in the worker re-panics when its scope ends, so poisoned data is never used.
+// A panic while a call runs ends the server, and until then only its last reply is written.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -73,47 +75,62 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Serves `input` until it closes and returns `out`, for a client that may read what `allow` names.
 ///
 /// Calls run one at a time, in order.
-pub(crate) fn serve<R: BufRead, W: Write + Send>(
+/// A panic in a call answers that call with an error and then reaches the caller, so the server stops.
+pub(crate) fn serve<R: BufRead + Send + 'static, W: Write + Send + 'static>(
     input: R,
     out: W,
     allow: Allow,
 ) -> anyhow::Result<W> {
-    let out = Mutex::new(out);
-    let running: Running = Mutex::new(None);
-    let (send, requests) = channel::<Json>();
-    std::thread::scope(|s| -> anyhow::Result<()> {
-        let (out, running) = (&out, &running);
-        s.spawn(move || {
-            let mut server = Server {
-                out,
-                running,
-                legacy: false,
-                tools: Tools::new(allow),
-            };
-            for req in requests {
-                server.handle(&req);
-            }
-        });
-        for line in input.lines() {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<Json>(&line) {
-                Err(e) => write(
-                    out,
-                    &failure(&Json::Null, RpcError::new(PARSE_ERROR, e.to_string())),
-                ),
-                Ok(msg) if msg["method"] == "notifications/cancelled" => {
-                    cancel(running, &msg["params"]["requestId"]);
-                }
-                Ok(msg) => send.send(msg)?,
-            }
-        }
-        drop(send);
-        Ok(())
-    })?;
+    // Shared with a thread that outlives a panic here, since nothing can interrupt its wait for input.
+    let out = Arc::new(Mutex::new(out));
+    let running = Arc::new(Running::default());
+    let (send, requests) = channel();
+    let reader = {
+        let (out, running) = (Arc::clone(&out), Arc::clone(&running));
+        std::thread::spawn(move || read(input, &out, &running, &send))
+    };
+    let mut server = Server {
+        out: &out,
+        running: &running,
+        legacy: false,
+        tools: Tools::new(allow),
+    };
+    for req in requests {
+        server.handle(&req);
+    }
+    drop(server);
+    match reader.join() {
+        Ok(read) => read?,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+    let out = Arc::into_inner(out).expect("the reader has ended and the server is dropped");
     Ok(out.into_inner().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Passes requests from `input` to `send` and handles cancels, until either end closes.
+fn read<W: Write>(
+    input: impl BufRead,
+    out: &Mutex<W>,
+    running: &Running,
+    send: &Sender<Json>,
+) -> anyhow::Result<()> {
+    for line in input.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Json>(&line) {
+            Err(e) => write(
+                out,
+                &failure(&Json::Null, RpcError::new(PARSE_ERROR, e.to_string())),
+            ),
+            Ok(msg) if msg["method"] == "notifications/cancelled" => {
+                cancel(running, &msg["params"]["requestId"]);
+            }
+            Ok(msg) => send.send(msg)?,
+        }
+    }
+    Ok(())
 }
 
 /// Cancels the running call if it is `id`.
@@ -183,7 +200,22 @@ fn cacheable(result: &mut Json) {
     result["cacheScope"] = json!("public");
 }
 
-/// The worker's state.
+/// Answers a request with an error when a panic ends the server before its reply.
+struct Unanswered<'a, W: Write> {
+    out: &'a Mutex<W>,
+    id: &'a Json,
+}
+
+impl<W: Write> Drop for Unanswered<'_, W> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let e = RpcError::new(INTERNAL_ERROR, "the server failed and stops, see its log");
+            write(self.out, &failure(self.id, e));
+        }
+    }
+}
+
+/// The state between requests.
 struct Server<'a, W> {
     out: &'a Mutex<W>,
     running: &'a Running,
@@ -196,6 +228,7 @@ impl<W: Write + Send> Server<'_, W> {
     fn handle(&mut self, req: &Json) {
         // Notifications such as notifications/initialized need no reply.
         let Some(id) = req.get("id") else { return };
+        let _unanswered = Unanswered { out: self.out, id };
         let method = req["method"].as_str().unwrap_or_default();
         match self.dispatch(method, &req["params"], id) {
             Some(Ok(result)) => write(

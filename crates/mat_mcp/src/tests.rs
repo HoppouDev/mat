@@ -254,6 +254,26 @@ fn a_process_the_user_did_not_allow_is_refused() {
     }
 }
 
+#[test]
+fn a_panic_answers_the_call_and_ends_the_server() {
+    use std::io::{BufRead, Write};
+    let (in_r, mut in_w) = std::io::pipe().unwrap();
+    let (out_r, out_w) = std::io::pipe().unwrap();
+    let server = std::thread::spawn(move || {
+        let served = rpc::serve(std::io::BufReader::new(in_r), out_w, only_me());
+        served.is_ok()
+    });
+    writeln!(in_w, "{}", call(7, "panic", json!({}))).unwrap();
+    // The input stays open, as a client waiting for its reply keeps it.
+    let mut line = String::new();
+    std::io::BufReader::new(out_r).read_line(&mut line).unwrap();
+    let reply: Json = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["id"], 7);
+    assert_eq!(reply["error"]["code"], -32603, "{reply}");
+    assert!(server.join().is_err());
+    drop(in_w);
+}
+
 static NEEDLE: [u8; 16] = *b"mat-mcp-needle!!";
 static ROOT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 

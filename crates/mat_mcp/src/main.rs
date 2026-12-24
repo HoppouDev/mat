@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::io::BufReader;
+
 mod allow;
 mod rpc;
 mod search;
@@ -19,6 +21,6 @@ fn main() -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .init();
     let allow = allow::Allow::from_args(std::env::args().skip(1))?;
-    rpc::serve(std::io::stdin().lock(), std::io::stdout(), allow)?;
+    rpc::serve(BufReader::new(std::io::stdin()), std::io::stdout(), allow)?;
     Ok(())
 }
