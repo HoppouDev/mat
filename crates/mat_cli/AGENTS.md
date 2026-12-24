@@ -58,6 +58,7 @@ The session is written to `<file>.tmp` and renamed over the old one, so a failed
 A permission error, an exited process, or an empty range aborts `scan`/`filter` before the file is written.
 Addresses that became unreadable (freed memory) are dropped silently.
 Dumps, snapshots and sessions hold the target's memory, so `files.rs` creates them with mode 600 on Unix.
+`mat dump` writes `<file>.tmp` and renames it over the old dump, so a wrong target or a failed dump keeps the old one, while a device such as `/dev/null` is written in place.
 
 ## Binary
 

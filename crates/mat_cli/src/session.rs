@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use mat::{Cand, Pid, Process, ValueType};
 
-use crate::files::create_private;
+use crate::files::{create_private, with_suffix};
 
 /// The header's start, with the format version.
 const MAGIC: &str = "# mat 2";
@@ -32,13 +32,6 @@ pub(crate) struct Session {
     pub snapshot: Option<PathBuf>,
     /// The candidates and their values at the last step.
     pub cands: Vec<Cand>,
-}
-
-/// Returns `path` with `suffix` appended to its file name.
-pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut s = path.as_os_str().to_owned();
-    s.push(suffix);
-    s.into()
 }
 
 impl Session {

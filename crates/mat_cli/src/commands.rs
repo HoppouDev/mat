@@ -18,9 +18,9 @@ use crate::args::{
     OffsetArgs, PsArgs, PtrscanArgs, ReadArgs, RefsArgs, ResolveArgs, ScanCmd, SessionArgs,
     SigArgs, Target, TargetArgs, WatchArgs, WriteArgs, shell_word,
 };
-use crate::files::create_private;
+use crate::files::{create_private, replace_private, with_suffix};
 use crate::output::{SHOW, hexdump, joined, print_json, readable, report, with_progress};
-use crate::session::{self, Session, new_snapshot_path, push_history, with_suffix};
+use crate::session::{self, Session, new_snapshot_path, push_history};
 
 /// How results are printed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,15 +247,16 @@ pub(crate) fn write(ctx: &Ctx, a: &WriteArgs) -> anyhow::Result<()> {
 /// Dumps every readable region.
 pub(crate) fn dump(ctx: &Ctx, a: &DumpArgs) -> anyhow::Result<()> {
     let out = &a.out;
-    let mut file = create_private(out)?;
     let p = ctx.open(&a.target)?;
-    let total = with_progress(|progress| {
-        let opts = ScanOptions {
-            scope: Scope::All,
-            progress: Some(progress),
-            ..Default::default()
-        };
-        p.dump(&opts, &mut file)
+    let total = replace_private(out, |file| {
+        with_progress(|progress| {
+            let opts = ScanOptions {
+                scope: Scope::All,
+                progress: Some(progress),
+                ..Default::default()
+            };
+            Ok(p.dump(&opts, file)?)
+        })
     })?;
     tracing::info!("dumped {total} bytes to {}", out.display());
     Ok(())
