@@ -337,8 +337,13 @@ impl Tools {
             progress: Some(Arc::clone(progress)),
             ..defaults
         };
-        self.chains = p.pointer_scan(at, &opts)?;
-        chains_json(&self.chains, self.chains.len(), args)
+        let found = p.pointer_scan(at, &opts)?;
+        let reply = chains_json(&found, found.len(), args);
+        // The client never sees a cancelled scan's reply, so its partial chains don't replace the last ones.
+        if !progress.is_cancelled() {
+            self.chains = found;
+        }
+        reply
     }
 
     fn pointer_verify(&mut self, args: &Json) -> anyhow::Result<Json> {
@@ -785,4 +790,23 @@ fn make_signature(allow: &Allow, args: &Json, progress: &Arc<Progress>) -> anyho
         })
         .collect();
     Ok(json!({"module": md.name(), "address": hex(at), "signatures": rows}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_pointer_scan_keeps_the_last_chains() {
+        let me = std::process::id().to_string();
+        let allow = Allow::from_args(["--allow".to_owned(), me.clone()]).unwrap();
+        let mut tools = Tools::new(allow);
+        tools.chains = vec![expr("0x10").unwrap()];
+        let progress = Arc::new(Progress::default());
+        progress.cancel();
+        let args = json!({"target": me, "address": "0x1000"});
+        let scanned = tools.call("pointer_scan", &args, &progress).unwrap();
+        assert!(scanned.is_ok(), "{scanned:?}");
+        assert_eq!(tools.chains, [expr("0x10").unwrap()]);
+    }
 }
