@@ -988,6 +988,64 @@ fn reads_continue_past_a_hole_in_a_region() {
 }
 
 #[test]
+fn snapshots_of_scattered_values_narrow_like_a_list() {
+    let p = me();
+    let dir = std::env::temp_dir().join(format!("mat-scattered-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str| dir.join(name);
+    // Some values are a few bytes apart and others several pages.
+    let mut values = vec![0u8; 3 << 20];
+    let base = values.as_ptr() as usize;
+    // The first read of the region below ends here, so the value at `boundary - 2` straddles it.
+    let boundary = scan::CHUNK - base % PAGE;
+    let marks = [
+        0,
+        6,
+        13,
+        0x1003,
+        0x9001,
+        boundary - 2,
+        1 << 20,
+        (3 << 20) - 4,
+    ];
+    for at in marks {
+        values[at..at + 4].copy_from_slice(&0x7e57_ab1eu32.to_ne_bytes());
+    }
+    let ty = ValueType::U32;
+    let mine = |found: Vec<Cand>| -> Vec<usize> {
+        let range = base..base + (3 << 20);
+        let inside = found.iter().filter(|(a, _)| range.contains(a));
+        inside.map(|(a, _)| a - base).collect()
+    };
+    let opts = ScanOptions {
+        align: Some(1),
+        ..Default::default()
+    };
+    let region = p.regions().unwrap().into_iter();
+    let mut region: Vec<Region> = region
+        .filter(|r| (r.start..r.end).contains(&base))
+        .collect();
+    region[0].start = base / PAGE * PAGE;
+    p.dump_regions(&region, &mut File::create(file("all")).unwrap(), None)
+        .unwrap();
+    let narrow = |cond: &Cond, from: &str, to: &str| {
+        let mut input = File::open(file(from)).unwrap();
+        let mut out = File::create(file(to)).unwrap();
+        p.filter_snapshot(ty, &opts, cond, &mut input, &mut out)
+            .unwrap();
+        let mut kept = File::open(file(to)).unwrap();
+        mine(snapshot_cands(&mut kept, ty, Some(1)).unwrap())
+    };
+    let wanted = Cond::Eq(Value::U32(0x7e57_ab1e));
+    assert_eq!(narrow(&wanted, "all", "some"), marks);
+    // SAFETY: The byte belongs to a live buffer this test owns.
+    unsafe { std::ptr::write_volatile(&mut values[0x1003], 0) };
+    let left: Vec<usize> = marks.into_iter().filter(|&m| m != 0x1003).collect();
+    assert_eq!(narrow(&Cond::Unchanged, "some", "fewer"), left);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn unreadable_process_is_an_error_not_zero_results() {
     #[cfg(target_os = "linux")]
     {
