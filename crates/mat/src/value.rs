@@ -153,15 +153,21 @@ impl ValueType {
     /// Parses as [`ValueType::parse`] does, but a negative integer wraps for unsigned types.
     ///
     /// Wrapping matches subtraction, so a delta of -1 works for a u8.
+    /// A number whose size does not fit the type is still an error.
     ///
     /// # Errors
     ///
     /// Fails as [`ValueType::parse`] does.
     pub fn parse_wrapping(self, s: &str) -> Result<Value, ParseError> {
         self.parse(s).or_else(|e| {
-            let neg: i128 = s.parse().map_err(|_| e)?;
-            let bits = (neg as u64) & (u64::MAX >> (64 - 8 * self.size()));
-            self.parse(&bits.to_string())
+            let size = s.strip_prefix('-').and_then(|size| self.parse(size).ok());
+            Ok(match size {
+                Some(Value::U8(v)) => Value::U8(v.wrapping_neg()),
+                Some(Value::U16(v)) => Value::U16(v.wrapping_neg()),
+                Some(Value::U32(v)) => Value::U32(v.wrapping_neg()),
+                Some(Value::U64(v)) => Value::U64(v.wrapping_neg()),
+                _ => return Err(e),
+            })
         })
     }
 }
@@ -531,6 +537,19 @@ mod tests {
         assert!(Cond::Ne(nan).validate(ValueType::F32).is_err());
         assert!(Cond::Gt(Value::F32(1.0)).validate(ValueType::F32).is_ok());
         assert!(!Cond::Gt(Value::F32(1.0)).matches(None, nan));
+    }
+
+    #[test]
+    fn only_negative_numbers_that_fit_wrap() {
+        let wrap = |ty: ValueType, s| ty.parse_wrapping(s);
+        assert_eq!(wrap(ValueType::U8, "-0x1").unwrap(), Value::U8(255));
+        assert_eq!(wrap(ValueType::U16, "-65535").unwrap(), Value::U16(1));
+        assert_eq!(wrap(ValueType::U64, "-1").unwrap(), Value::U64(u64::MAX));
+        for bad in ["256", "300", "-256", "-300", "x"] {
+            assert!(wrap(ValueType::U8, bad).is_err(), "{bad} wrapped");
+        }
+        assert!(wrap(ValueType::I8, "-129").is_err());
+        assert_eq!(wrap(ValueType::I8, "-128").unwrap(), Value::I8(-128));
     }
 
     #[test]
