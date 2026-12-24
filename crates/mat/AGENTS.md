@@ -89,8 +89,9 @@ Growth stops at `int3` padding, but without function bounds a signature can stil
 
 `Process::pointer_scan` searches backwards from the target with one pass over memory per level, keeping only the pointers whose value is at most `max_offset` below a frontier address, so memory use follows the search rather than the number of pointers in the target.
 A pointer stored inside a module image is a static root and ends a path.
-A location already reached by a shorter path is not expanded again, which keeps the search from exploding.
-Results are `Expr` chains, shortest first.
+A location already reached by a shorter path is not expanded again, which keeps the search from exploding, but every equally short path is kept.
+The last level reads only module images, since nothing stored elsewhere can start a chain.
+Results are `Expr` chains, shortest first, and among equally long ones each static's nearest chain comes before the others.
 Resolving one again later with `resolve_with` is how a chain is checked after a restart.
 Every resolve returns a `Resolved` with the addresses it read pointers from and the final address.
 Long-running readers use `resolve_cached`, which loads the module list on first use and reloads it once when a module is missing, so a module loaded later is found.

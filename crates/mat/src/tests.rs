@@ -546,6 +546,35 @@ fn pointer_scan_finds_static_chains_of_depth_one_and_two() {
     std::hint::black_box((&obj, &block));
 }
 
+static PTR_FORK: AtomicUsize = AtomicUsize::new(1);
+
+#[test]
+fn pointer_scan_finds_both_fields_that_reach_the_target() {
+    let p = me();
+    let obj = Box::new([0u8; 0x40]);
+    let target = obj.as_ptr() as usize + 0x20;
+    // Both fields of the block point at the object, so two equally long chains exist.
+    let to_obj = || AtomicUsize::new(obj.as_ptr() as usize);
+    let block = Box::new([AtomicUsize::new(0), to_obj(), to_obj()]);
+    PTR_FORK.store(block.as_ptr() as usize, Ordering::SeqCst);
+    let opts = PtrScanOptions {
+        depth: 2,
+        max_offset: 0x100,
+        limit: usize::MAX,
+        ..Default::default()
+    };
+    let paths = p.pointer_scan(target, &opts).unwrap();
+    let mods = p.modules().unwrap();
+    let (md, off) = module_offset(&mods, PTR_FORK.as_ptr() as usize).unwrap();
+    let texts: Vec<String> = paths.iter().map(Expr::to_string).collect();
+    for field in [8, 16] {
+        let root = Expr::parse(&format!("\"{}\"+{off:#x}", md.name())).unwrap();
+        let chain = format!("[[{root}]+{field:#x}]+0x20");
+        assert!(texts.contains(&chain), "{chain} not in {texts:#?}");
+    }
+    std::hint::black_box((&obj, &block));
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn mapped_data_file_is_not_a_module() {
