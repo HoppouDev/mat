@@ -239,9 +239,11 @@ fn inspect_guesses_pointers_floats_ints_and_text() {
     std::hint::black_box(&sample);
 }
 
+#[cfg(feature = "disasm")]
 static CODE_TARGET: AtomicU32 = AtomicU32::new(0);
 
 /// Reaches `CODE_TARGET` through a RIP-relative operand on x86-64.
+#[cfg(feature = "disasm")]
 #[inline(never)]
 fn read_code_target() -> u32 {
     CODE_TARGET.load(Ordering::Relaxed)
