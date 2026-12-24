@@ -129,7 +129,7 @@ pub(crate) struct ReadArgs {
     pub target: Target,
     pub addr: Expr,
     /// Bytes to dump (default 64), or values with --type (default 1).
-    #[arg(short = 'n', long)]
+    #[arg(short = 'n', long, value_parser = parse_number)]
     pub count: Option<usize>,
     #[arg(short, long)]
     pub r#type: Option<ValueType>,
@@ -543,6 +543,8 @@ mod tests {
         };
         assert_eq!(read.target, Target::Name("app".into()));
         assert_eq!(read.addr.to_string(), "[module.dll+0x10]+0x8");
+        let read = Cli::try_parse_from(["mat", "read", "app", "0x10", "-n", "0x100"]);
+        assert!(matches!(read.unwrap().cmd, Cmd::Read(r) if r.count == Some(0x100)));
         assert!(Cli::try_parse_from(["mat", "read", "1", "[0x10"]).is_err());
         let write = Cli::try_parse_from(["mat", "write", "app", "0x10", "-5", "-t", "i32"]);
         assert!(matches!(write.unwrap().cmd, Cmd::Write(w) if w.value == "-5"));
