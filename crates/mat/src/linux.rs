@@ -154,17 +154,24 @@ pub(crate) fn processes() -> Result<Vec<ProcessInfo>> {
     let all = procfs::process::all_processes().map_err(|e| Error::Io(io::Error::other(e)))?;
     Ok(all
         .flatten()
-        .filter_map(|p| {
-            let pid = Pid::new(p.pid)?;
-            // A process that exited meanwhile has no comm left.
-            let comm = Path::new("/proc").join(pid.to_string()).join("comm");
-            let name = std::fs::read_to_string(comm).ok()?.trim_end().to_owned();
-            Some(ProcessInfo {
-                pid,
-                name,
-                exe: exe_name(pid),
-                cmdline: p.cmdline().unwrap_or_default(),
-            })
-        })
+        .filter_map(|p| describe(Pid::new(p.pid)?, &p))
         .collect())
+}
+
+/// Returns the process `pid` as [`processes`] lists it.
+pub(crate) fn process_info(pid: Pid) -> Result<ProcessInfo> {
+    let p = Process::new(pid.as_raw()).map_err(|e| proc_error(pid, e))?;
+    describe(pid, &p).ok_or(Error::Gone { pid })
+}
+
+/// Returns what is known about `p`, or `None` when it exited meanwhile and has no comm left.
+fn describe(pid: Pid, p: &Process) -> Option<ProcessInfo> {
+    let comm = Path::new("/proc").join(pid.to_string()).join("comm");
+    let name = std::fs::read_to_string(comm).ok()?.trim_end().to_owned();
+    Some(ProcessInfo {
+        pid,
+        name,
+        exe: exe_name(pid),
+        cmdline: p.cmdline().unwrap_or_default(),
+    })
 }

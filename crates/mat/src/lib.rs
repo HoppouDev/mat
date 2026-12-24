@@ -251,6 +251,15 @@ impl Process {
         }
     }
 
+    /// Returns the process's names and arguments, as [`processes`] lists them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`] on Windows, or [`Error::Gone`] when the process exited.
+    pub fn info(&self) -> Result<ProcessInfo> {
+        sys::process_info(self.pid)
+    }
+
     /// Overrides the detected pointer width with `n` bytes.
     ///
     /// # Errors

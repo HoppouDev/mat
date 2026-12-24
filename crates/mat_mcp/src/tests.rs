@@ -5,12 +5,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::{Value as Json, json};
 
+use crate::allow::Allow;
 use crate::rpc::{self, MODERN};
 
 /// Replies to `requests`, in order.
 pub(crate) fn run(requests: &[Json]) -> Vec<Json> {
     let input: String = requests.iter().map(|r| format!("{r}\n")).collect();
-    let out = rpc::serve(Cursor::new(input), Vec::new()).unwrap();
+    let out = rpc::serve(Cursor::new(input), Vec::new(), only_me()).unwrap();
     let text = String::from_utf8(out).unwrap();
     text.lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -32,6 +33,11 @@ pub(crate) fn call(id: u64, name: &str, mut args: Json) -> Json {
         args["target"] = json!(me());
     }
     req(id, "tools/call", json!({"name": name, "arguments": args}))
+}
+
+/// What a server allowed to read only this process is started with.
+fn only_me() -> Allow {
+    Allow::from_args(["--allow".to_owned(), me()]).unwrap()
 }
 
 pub(crate) fn me() -> String {
@@ -143,7 +149,7 @@ impl Live {
         let (in_r, in_w) = std::io::pipe().unwrap();
         let (out_r, out_w) = std::io::pipe().unwrap();
         let server = std::thread::spawn(move || {
-            rpc::serve(std::io::BufReader::new(in_r), out_w).unwrap();
+            rpc::serve(std::io::BufReader::new(in_r), out_w, only_me()).unwrap();
         });
         Live {
             input: Some(in_w),
@@ -230,6 +236,22 @@ fn scans_filter_and_undo_in_own_memory() {
         !found["snapshot"].as_bool().unwrap() && listed(&mut s, &at),
         "{found}"
     );
+}
+
+#[test]
+fn a_process_the_user_did_not_allow_is_refused() {
+    // Pid 1 is never this process, and the call is refused before anything of it is returned.
+    let replies = run(&[
+        call(1, "read_memory", json!({"target": "1", "address": "0x10"})),
+        req(2, "tools/call", json!({"name": "list_processes"})),
+    ]);
+    assert!(output(&replies[0]).1, "{}", replies[0]);
+    #[cfg(target_os = "linux")]
+    {
+        let (list, _) = output(&replies[1]);
+        assert_eq!(list["total"], 1, "{list}");
+        assert_eq!(list["processes"][0]["pid"].to_string(), me());
+    }
 }
 
 static NEEDLE: [u8; 16] = *b"mat-mcp-needle!!";

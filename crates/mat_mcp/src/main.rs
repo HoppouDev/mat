@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+mod allow;
 mod rpc;
 mod search;
 #[cfg(test)]
@@ -17,6 +18,7 @@ fn main() -> anyhow::Result<()> {
         .without_time()
         .with_writer(std::io::stderr)
         .init();
-    rpc::serve(std::io::stdin().lock(), std::io::stdout())?;
+    let allow = allow::Allow::from_args(std::env::args().skip(1))?;
+    rpc::serve(std::io::stdin().lock(), std::io::stdout(), allow)?;
     Ok(())
 }

@@ -210,13 +210,17 @@ cargo build --release
 sudo setcap cap_sys_ptrace=ep target/release/mat-mcp
 ```
 
-Add it to your client as a stdio server, for example `{"command": "/path/to/mat/target/release/mat-mcp"}`.
+Add it to your client as a stdio server and name the programs it may read, for example `{"command": "/path/to/mat/target/release/mat-mcp", "args": ["--allow", "app"]}`.
+Repeat `--allow` for more of them, each a process name or the pid of a running process.
+The server refuses every other process and doesn't list it, and it doesn't start without `--allow` unless you pass `--allow-any`.
+A name is what the process calls itself, so allow only names you trust.
 It speaks [MCP](https://modelcontextprotocol.io/specification) 2026-07-28 and also serves 2025-11-25 clients.
 Check that it can read a target when your client starts it, because a sandbox that sets no_new_privs drops file capabilities.
 
 > [!CAUTION]
 > Everything a tool returns goes to the model provider.
-> A call returns at most 4 KiB of target memory and there is no dump tool, but that memory can still hold secrets, so only point it at programs whose memory you would share.
+> A call returns at most 4 KiB of target memory and there is no dump tool, but that memory can still hold secrets, so only allow programs whose memory you would share.
+> `setcap` lets everyone who can run the file read any process on the machine, so on a shared one keep others from running it, for example with `chmod 700`.
 
 ## Development
 

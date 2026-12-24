@@ -7,7 +7,7 @@ Do not add a write tool until the user has extended rule 1 to `mat_mcp`.
 ## Scope
 
 The `mat-mcp` binary is an MCP server over stdio for the [`mat` library](../mat/AGENTS.md).
-`main.rs` sets up logging, `rpc.rs` speaks the protocol, `tools.rs` holds one schema and one handler function per tool and `search.rs` keeps the scan between calls.
+`main.rs` sets up logging, `allow.rs` holds which processes the user allowed, `rpc.rs` speaks the protocol, `tools.rs` holds one schema and one handler function per tool and `search.rs` keeps the scan between calls.
 Anything that touches the target process goes through the library.
 
 ## Protocol
@@ -29,6 +29,9 @@ When a call carries `_meta.progressToken`, the server sends `notifications/progr
 
 ## Limits
 
+- The user names the processes a client may read with `--allow <pid or name>` when the server starts, or passes `--allow-any`.
+  Every tool opens its target through `Allow::open`, which refuses the others, and `list_processes` leaves them out.
+  A pid counts for the run that was alive at the start, and a name for every process that has it.
 - A call returns at most 4096 bytes of target memory, counting raw bytes, typed values, inspect text and disassembled code (15 bytes per instruction asked for).
   Addresses and pointer chains don't count.
 - Lists default to 50 entries and return at most 1000, with the total count.

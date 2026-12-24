@@ -238,6 +238,11 @@ pub(crate) fn exe_name(_pid: Pid) -> Option<String> {
     None
 }
 
+/// Fails, because naming a process needs calls the Windows hard rules do not allow yet.
+pub(crate) fn process_info(_pid: Pid) -> Result<ProcessInfo> {
+    Err(Error::Unsupported("naming a process"))
+}
+
 /// Fails, because it needs `CreateToolhelp32Snapshot`, which the Windows hard rules do not allow yet.
 pub(crate) fn processes() -> Result<Vec<ProcessInfo>> {
     Err(Error::Unsupported("listing processes"))

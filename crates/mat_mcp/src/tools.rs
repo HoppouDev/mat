@@ -7,11 +7,12 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use mat::{
-    Cond, Expr, Guess, MAX_INSN_LEN, Module, Pattern, Pid, Process, Progress, PtrScanOptions,
-    Resolve, ScanOptions, Scope, Value, ValueType, hex, module_label, parse_number,
+    Cond, Expr, Guess, MAX_INSN_LEN, Module, Pattern, Process, Progress, PtrScanOptions, Resolve,
+    ScanOptions, Scope, Value, ValueType, hex, module_label, parse_number,
 };
 use serde_json::{Value as Json, json};
 
+use crate::allow::Allow;
 use crate::search::{Search, Step};
 
 /// Most target memory one call returns, in bytes.
@@ -41,8 +42,8 @@ enum Stage {
 }
 
 /// State kept between calls.
-#[derive(Default)]
 pub(crate) struct Tools {
+    allow: Allow,
     search: Search,
     /// Chains from the last pointer_scan, for pointer_verify.
     chains: Vec<Expr>,
@@ -58,7 +59,7 @@ fn read_tools() -> Vec<Json> {
     vec![
         tool(
             "list_processes",
-            "List running processes (pid, name, exe), optionally only those a name matches as a target would.",
+            "List the running processes the user allowed you to read (pid, name, exe), optionally only those a name matches as a target would.",
             &json!({"name": {"type": "string", "description": "Process name to match"}, "offset": offset(), "limit": limit()}),
             &[],
         ),
@@ -222,7 +223,7 @@ fn tool(name: &str, description: &str, props: &Json, required: &[&str]) -> Json 
 
 /// Returns the schema of a target argument.
 fn target() -> Json {
-    json!({"type": "string", "description": "Process id or process name"})
+    json!({"type": "string", "description": "Process id or process name, of a process the user allowed"})
 }
 
 /// Returns the schema of an address argument.
@@ -261,6 +262,15 @@ fn bytes(default: usize) -> Json {
 }
 
 impl Tools {
+    /// Starts without a scan, for a client that may read what `allow` names.
+    pub(crate) fn new(allow: Allow) -> Self {
+        Tools {
+            allow,
+            search: Search::default(),
+            chains: Vec::new(),
+        }
+    }
+
     /// Runs tool `name`, or gives `None` when there is no such tool.
     ///
     /// Long operations count into `progress`, which a client can cancel.
@@ -270,31 +280,32 @@ impl Tools {
         args: &Json,
         progress: &Arc<Progress>,
     ) -> Option<anyhow::Result<Json>> {
+        let allow = &self.allow;
         Some(match name {
-            "list_processes" => list_processes(args),
-            "list_modules" => list_modules(args),
-            "list_regions" => list_regions(args),
-            "read_memory" => read_memory(args),
-            "read_values" => read_values(args),
-            "resolve" => resolve(args),
-            "inspect" => inspect(args),
+            "list_processes" => list_processes(allow, args),
+            "list_modules" => list_modules(allow, args),
+            "list_regions" => list_regions(allow, args),
+            "read_memory" => read_memory(allow, args),
+            "read_values" => read_values(allow, args),
+            "resolve" => resolve(allow, args),
+            "inspect" => inspect(allow, args),
             "scan_start" => self.scan_start(args, progress),
             "scan_filter" => self.scan_filter(args, progress),
             "scan_undo" => self.search.undo().and_then(step_json),
             "scan_results" => (self.search.current()).and_then(|s| scan_results(s, args)),
-            "find" => find(args, progress),
-            "find_refs" => find_refs(args, progress),
+            "find" => find(allow, args, progress),
+            "find_refs" => find_refs(allow, args, progress),
             "pointer_scan" => self.pointer_scan(args, progress),
             "pointer_verify" => self.pointer_verify(args),
-            "disassemble" => disassemble(args),
-            "find_code_refs" => find_code_refs(args, progress),
-            "make_signature" => make_signature(args, progress),
+            "disassemble" => disassemble(allow, args),
+            "find_code_refs" => find_code_refs(allow, args, progress),
+            "make_signature" => make_signature(allow, args, progress),
             _ => return None,
         })
     }
 
     fn scan_start(&mut self, args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
-        let p = open(args)?;
+        let p = open(&self.allow, args)?;
         let ty = value_type(args)?;
         let opts = ScanOptions {
             scope: scope_of(args),
@@ -313,7 +324,7 @@ impl Tools {
     }
 
     fn pointer_scan(&mut self, args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
-        let p = open(args)?;
+        let p = open(&self.allow, args)?;
         let at = address(&p, args, "address")?;
         let defaults = PtrScanOptions::default();
         let opts = PtrScanOptions {
@@ -329,7 +340,7 @@ impl Tools {
     }
 
     fn pointer_verify(&mut self, args: &Json) -> anyhow::Result<Json> {
-        let p = open(args)?;
+        let p = open(&self.allow, args)?;
         let at = address(&p, args, "address")?;
         if let Some(given) = args["chains"].as_array() {
             self.chains = (given.iter())
@@ -362,13 +373,9 @@ fn number(args: &Json, key: &str, default: usize) -> anyhow::Result<usize> {
     }
 }
 
-/// Opens the process the `target` argument names.
-fn open(args: &Json) -> anyhow::Result<Process> {
-    let target = text(args, "target")?;
-    Ok(match Pid::from_target(target)? {
-        Some(pid) => Process::open(pid)?,
-        None => Process::find(target)?,
-    })
+/// Opens the process the `target` argument names, if the user allowed it.
+fn open(allow: &Allow, args: &Json) -> anyhow::Result<Process> {
+    allow.open(text(args, "target")?)
 }
 
 /// Parses an address expression.
@@ -417,13 +424,13 @@ fn fatal(e: anyhow::Error) -> anyhow::Result<String> {
 }
 
 /// Lists processes.
-fn list_processes(args: &Json) -> anyhow::Result<Json> {
+fn list_processes(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
     let name = args["name"].as_str();
     let all = mat::processes()?;
     let matched: Vec<_> = all
         .iter()
-        .filter(|p| name.is_none_or(|n| p.is_named(n)))
+        .filter(|p| allow.lists(p) && name.is_none_or(|n| p.is_named(n)))
         .collect();
     // Command lines are left out, because they can hold secrets.
     let rows: Vec<Json> = (matched.iter().skip(offset).take(limit))
@@ -433,9 +440,9 @@ fn list_processes(args: &Json) -> anyhow::Result<Json> {
 }
 
 /// Lists modules.
-fn list_modules(args: &Json) -> anyhow::Result<Json> {
+fn list_modules(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
-    let p = open(args)?;
+    let p = open(allow, args)?;
     let mods = p.modules()?;
     let rows: Vec<Json> = (mods.iter().skip(offset).take(limit))
         .map(|m| json!({"name": m.name(), "base": hex(m.base), "size": m.end - m.base, "path": m.path}))
@@ -444,10 +451,10 @@ fn list_modules(args: &Json) -> anyhow::Result<Json> {
 }
 
 /// Lists readable regions.
-fn list_regions(args: &Json) -> anyhow::Result<Json> {
+fn list_regions(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
     let writable = args["writable_only"].as_bool().unwrap_or(false);
-    let regions: Vec<_> = (open(args)?.readable_regions()?.into_iter())
+    let regions: Vec<_> = (open(allow, args)?.readable_regions()?.into_iter())
         .filter(|r| !writable || r.writable)
         .collect();
     let rows: Vec<Json> = (regions.iter().skip(offset).take(limit))
@@ -459,10 +466,10 @@ fn list_regions(args: &Json) -> anyhow::Result<Json> {
 }
 
 /// Hex-dumps memory.
-fn read_memory(args: &Json) -> anyhow::Result<Json> {
+fn read_memory(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     let len = number(args, "length", READ_DEFAULT)?;
     capped(len)?;
-    let p = open(args)?;
+    let p = open(allow, args)?;
     let at = address(&p, args, "address")?;
     let (bytes, runs) = p.read_runs(at, len)?;
     let readable = |i: usize| runs.iter().any(|&(a, b)| (a..b).contains(&i));
@@ -481,7 +488,7 @@ fn read_memory(args: &Json) -> anyhow::Result<Json> {
 }
 
 /// Reads typed values at several addresses.
-fn read_values(args: &Json) -> anyhow::Result<Json> {
+fn read_values(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     let ty = value_type(args)?;
     let count = number(args, "count", 1)?.max(1);
     let exprs: Vec<&str> = (args["addresses"].as_array())
@@ -491,7 +498,7 @@ fn read_values(args: &Json) -> anyhow::Result<Json> {
         .collect::<anyhow::Result<_>>()?;
     let want = count.saturating_mul(ty.size());
     capped(exprs.len().saturating_mul(want))?;
-    let p = open(args)?;
+    let p = open(allow, args)?;
     let mut mods = Vec::new();
     let mut rows = Vec::with_capacity(exprs.len());
     for e in &exprs {
@@ -510,8 +517,8 @@ fn read_values(args: &Json) -> anyhow::Result<Json> {
 }
 
 /// Evaluates an address expression.
-fn resolve(args: &Json) -> anyhow::Result<Json> {
-    let p = open(args)?;
+fn resolve(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
+    let p = open(allow, args)?;
     let resolved = p.resolve(&expr(text(args, "address")?)?)?;
     let at = resolved.addr;
     let mods = p.modules()?;
@@ -525,10 +532,10 @@ fn resolve(args: &Json) -> anyhow::Result<Json> {
 }
 
 /// Guesses what each slot holds.
-fn inspect(args: &Json) -> anyhow::Result<Json> {
+fn inspect(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     let len = number(args, "length", READ_DEFAULT)?;
     capped(len)?;
-    let p = open(args)?;
+    let p = open(allow, args)?;
     let at = address(&p, args, "address")?;
     let mods = p.modules()?;
     let (bytes, guesses) = p.inspect(at, len)?;
@@ -634,7 +641,7 @@ fn chains_json(chains: &[Expr], before: usize, args: &Json) -> anyhow::Result<Js
 }
 
 /// Finds a pattern, and resolves each match for a signature.
-fn find(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
+fn find(allow: &Allow, args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
     let text_arg = text(args, "pattern")?;
     let pattern = match args["kind"].as_str().unwrap_or("hex") {
@@ -660,7 +667,7 @@ fn find(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
             field: int(a, "abs")?,
         },
     };
-    let p = open(args)?;
+    let p = open(allow, args)?;
     let opts = ScanOptions {
         scope: scope_of(args),
         align: args["align"].as_u64().map(|a| a as usize),
@@ -683,9 +690,9 @@ fn find(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
 }
 
 /// Finds pointers into a range.
-fn find_refs(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
+fn find_refs(allow: &Allow, args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
-    let p = open(args)?;
+    let p = open(allow, args)?;
     let at = address(&p, args, "address")?;
     let opts = ScanOptions {
         scope: scope_of(args),
@@ -726,10 +733,10 @@ fn resolve_args(how: Resolve) -> Json {
 }
 
 /// Disassembles instructions.
-fn disassemble(args: &Json) -> anyhow::Result<Json> {
+fn disassemble(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     let count = number(args, "count", DISASM_COUNT)?;
     capped(count.saturating_mul(MAX_INSN_LEN))?;
-    let p = open(args)?;
+    let p = open(allow, args)?;
     let at = address(&p, args, "address")?;
     let mods = p.modules()?;
     let (bytes, insns) = p.disassemble(at, count)?;
@@ -745,9 +752,9 @@ fn disassemble(args: &Json) -> anyhow::Result<Json> {
 }
 
 /// Finds the code that names an address.
-fn find_code_refs(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
+fn find_code_refs(allow: &Allow, args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
-    let p = open(args)?;
+    let p = open(allow, args)?;
     let at = address(&p, args, "address")?;
     let mods = p.modules()?;
     let md = module_for(&mods, at, args)?;
@@ -763,8 +770,8 @@ fn find_code_refs(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json>
 }
 
 /// Makes verified signatures for an address.
-fn make_signature(args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
-    let p = open(args)?;
+fn make_signature(allow: &Allow, args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
+    let p = open(allow, args)?;
     let at = address(&p, args, "address")?;
     let mods = p.modules()?;
     let md = module_for(&mods, at, args)?;

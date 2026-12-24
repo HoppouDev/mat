@@ -10,6 +10,7 @@ use std::time::Duration;
 use mat::Progress;
 use serde_json::{Value as Json, json};
 
+use crate::allow::Allow;
 use crate::tools::{self, Tools};
 
 /// The stateless revision, with per-request `_meta` and `server/discover`.
@@ -69,10 +70,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Serves `input` until it closes and returns `out`.
+/// Serves `input` until it closes and returns `out`, for a client that may read what `allow` names.
 ///
 /// Calls run one at a time, in order.
-pub(crate) fn serve<R: BufRead, W: Write + Send>(input: R, out: W) -> anyhow::Result<W> {
+pub(crate) fn serve<R: BufRead, W: Write + Send>(
+    input: R,
+    out: W,
+    allow: Allow,
+) -> anyhow::Result<W> {
     let out = Mutex::new(out);
     let running: Running = Mutex::new(None);
     let (send, requests) = channel::<Json>();
@@ -83,7 +88,7 @@ pub(crate) fn serve<R: BufRead, W: Write + Send>(input: R, out: W) -> anyhow::Re
                 out,
                 running,
                 legacy: false,
-                tools: Tools::default(),
+                tools: Tools::new(allow),
             };
             for req in requests {
                 server.handle(&req);

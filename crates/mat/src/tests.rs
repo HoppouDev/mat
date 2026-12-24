@@ -1031,6 +1031,7 @@ fn find_by_name_skips_this_process_and_reports_misses() {
     let mine = all.iter().find(|p| p.pid == me).unwrap();
     assert_eq!(mine.exe.as_deref(), Some(exe_name().as_str()));
     assert!(mine.is_named(&exe_name()) && !mine.is_named("no-such-process-name"));
+    assert!(self::me().info().unwrap().is_named(&exe_name()));
 }
 
 #[test]
