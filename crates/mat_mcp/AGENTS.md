@@ -72,7 +72,8 @@ The scan lives in memory, like the CLI's session file: the current step and five
 A new scan drops the steps of the one before it.
 A filter refuses a process whose start time changed, because a new process reused the pid.
 Snapshots live in a temp dir only the user can read, one per search.
-A snapshot file is deleted when its step leaves the history, and the dir when the server exits.
+On Unix a snapshot file loses its name as soon as it is open, so a killed server leaves only an empty dir.
+On Windows it is deleted when its step leaves the history, and everywhere the dir goes when the server exits.
 
 ## Tests
 

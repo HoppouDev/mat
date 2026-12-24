@@ -2,7 +2,7 @@
 //!
 //! Each step is a candidate list or a snapshot file.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,13 +14,34 @@ use mat::{Cand, Cond, Pid, Process, Progress, SNAPSHOT_LIST_MAX, ScanOptions, Va
 // Five steps cover a typical scan, filter, filter, filter, filter run.
 const HISTORY: usize = 5;
 
-/// A snapshot file, deleted with its step.
-struct Snapshot(PathBuf);
+/// A snapshot file, whose contents are gone with its step.
+struct Snapshot {
+    file: File,
+    path: PathBuf,
+}
+
+impl Snapshot {
+    /// Creates an empty snapshot at `path`.
+    fn create(path: PathBuf) -> anyhow::Result<Self> {
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create_new(true);
+        let file = (opts.open(&path)).with_context(|| format!("creating {}", path.display()))?;
+        // Without a name the file is gone even when the server is killed, which only Unix allows.
+        #[cfg(unix)]
+        std::fs::remove_file(&path)?;
+        Ok(Snapshot { file, path })
+    }
+
+    /// Returns the open file for a call that reads or writes it.
+    fn file(&self) -> std::io::Result<File> {
+        self.file.try_clone()
+    }
+}
 
 impl Drop for Snapshot {
     fn drop(&mut self) {
         // A file that is already gone needs no cleanup.
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -61,7 +82,7 @@ impl Step {
     /// Counts the candidates, reading the snapshot if there is one.
     pub(crate) fn count(&self) -> anyhow::Result<u64> {
         Ok(match &self.snapshot {
-            Some(s) => mat::snapshot_len(&mut File::open(&s.0)?, self.ty, self.align)?,
+            Some(s) => mat::snapshot_len(&mut s.file()?, self.ty, self.align)?,
             None => self.cands.len() as u64,
         })
     }
@@ -155,8 +176,8 @@ impl Search {
         match cond {
             Some(c) => step.cands = p.scan(ty, &c, opts)?,
             None => {
-                let snap = Snapshot(self.snapshot_path()?);
-                p.dump(opts, &mut File::create(&snap.0)?)?;
+                let snap = Snapshot::create(self.snapshot_path()?)?;
+                p.dump(opts, &mut snap.file()?)?;
                 step.snapshot = Some(snap);
             }
         }
@@ -188,16 +209,11 @@ impl Search {
                     progress: Some(Arc::clone(progress)),
                     ..Default::default()
                 };
-                let next = Snapshot(next);
-                let kept = p.filter_snapshot(
-                    cur.ty,
-                    &opts,
-                    cond,
-                    &mut File::open(&snap.0)?,
-                    &mut File::create(&next.0)?,
-                )?;
+                let next = Snapshot::create(next)?;
+                let kept =
+                    p.filter_snapshot(cur.ty, &opts, cond, &mut snap.file()?, &mut next.file()?)?;
                 if kept <= SNAPSHOT_LIST_MAX {
-                    step.cands = mat::snapshot_cands(&mut File::open(&next.0)?, cur.ty, cur.align)?;
+                    step.cands = mat::snapshot_cands(&mut next.file()?, cur.ty, cur.align)?;
                 } else {
                     step.snapshot = Some(next);
                 }
@@ -218,4 +234,26 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Seek, Write};
+
+    #[test]
+    fn a_snapshot_reads_back_and_leaves_no_file() {
+        let path = std::env::temp_dir().join(format!("mat-mcp-snap-{}", std::process::id()));
+        let snap = Snapshot::create(path.clone()).unwrap();
+        // A killed server would leave this name behind.
+        assert_eq!(path.exists(), cfg!(windows));
+        snap.file().unwrap().write_all(b"memory").unwrap();
+        let mut file = snap.file().unwrap();
+        file.rewind().unwrap();
+        let mut back = String::new();
+        file.read_to_string(&mut back).unwrap();
+        assert_eq!(back, "memory");
+        drop((file, snap));
+        assert!(!path.exists());
+    }
 }
