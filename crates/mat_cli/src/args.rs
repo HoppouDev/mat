@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 use mat::{
     Cond, Expr, ParseError, Pattern, Pid, Resolve, ScanOptions, Scope, ValueType, parse_number,
@@ -423,7 +423,8 @@ impl ScanCond {
         &self,
         ty: ValueType,
         tolerance: Option<f64>,
-    ) -> mat::Result<Option<Cond>> {
+    ) -> anyhow::Result<Option<Cond>> {
+        check_tolerance(tolerance, matches!(self, ScanCond::Eq { .. }))?;
         Ok(match self {
             ScanCond::Eq { value } => Some(Cond::near(ty, value, tolerance)?),
             ScanCond::Range { min, max } => Some(Cond::Range {
@@ -483,6 +484,7 @@ pub(crate) enum FilterCond {
 impl FilterCond {
     /// Builds the condition for `ty`.
     pub(crate) fn to_cond(&self, ty: ValueType, tolerance: Option<f64>) -> anyhow::Result<Cond> {
+        check_tolerance(tolerance, matches!(self, FilterCond::Eq { .. }))?;
         Ok(match self {
             FilterCond::Eq { value } => Cond::near(ty, value, tolerance)?,
             FilterCond::Range { min, max } => Cond::Range {
@@ -502,6 +504,14 @@ impl FilterCond {
             ),
         })
     }
+}
+
+/// Fails when a tolerance was given to a condition that would ignore it.
+fn check_tolerance(tolerance: Option<f64>, is_eq: bool) -> anyhow::Result<()> {
+    if tolerance.is_some() && !is_eq {
+        bail!("--tolerance only applies to eq");
+    }
+    Ok(())
 }
 
 /// Parses `<offset>,<length>`.
@@ -587,6 +597,8 @@ mod tests {
         assert!(near.matches(None, Value::F32(10.4)));
         assert!(!near.matches(None, Value::F32(10.6)));
         assert!(ScanCond::Unknown.to_cond(ty, None).unwrap().is_none());
+        assert!(ScanCond::Unknown.to_cond(ty, Some(0.5)).is_err());
+        assert!(FilterCond::Changed.to_cond(ty, Some(0.5)).is_err());
         let down = FilterCond::Delta { delta: "-1".into() };
         let d = down.to_cond(ValueType::U8, None).unwrap();
         assert!(d.matches(Some(Value::U8(5)), Value::U8(4)));

@@ -228,6 +228,9 @@ fn scans_filter_and_undo_in_own_memory() {
     assert_eq!(s.ok("scan_undo", json!({}))["count"], up["count"]);
     assert_eq!(row(&mut s, &at).unwrap()["now"], json!(0x5ca1_ab1f));
 
+    let ignored = json!({"condition": "changed", "tolerance": 0.5});
+    assert!(s.call("scan_filter", ignored).1);
+
     // An unknown value goes through a snapshot file first.
     let snap = s.ok("scan_start", json!({"type": "u32", "condition": "unknown"}));
     assert_eq!(snap["snapshot"], true);

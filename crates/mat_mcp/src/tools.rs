@@ -575,6 +575,9 @@ fn condition(args: &Json, ty: ValueType, stage: Stage) -> anyhow::Result<Option<
     let name = text(args, "condition")?;
     let v = |key| -> anyhow::Result<Value> { Ok(ty.parse(&value_text(args, key)?)?) };
     let tolerance = args["tolerance"].as_f64();
+    if tolerance.is_some() && name != "eq" {
+        bail!("`tolerance` only applies to eq");
+    }
     Ok(Some(match name {
         "eq" => Cond::near(ty, &value_text(args, "value")?, tolerance)?,
         "range" => Cond::Range {
