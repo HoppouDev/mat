@@ -253,7 +253,7 @@ pub(crate) struct SigArgs {
     /// Also resolve a RIP-relative operand: <displacement offset>,<instruction length>.
     #[arg(long, value_parser = parse_rip)]
     pub rip: Option<(usize, usize)>,
-    /// Also resolve the absolute address stored at this offset (32-bit code).
+    /// Also resolve the absolute address stored at this offset, as wide as a pointer.
     #[arg(long, value_parser = parse_number, conflicts_with = "rip")]
     pub abs: Option<usize>,
 }

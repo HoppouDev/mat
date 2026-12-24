@@ -323,27 +323,26 @@ fn reference(
         insn: insn.ip() as usize,
         resolve,
     };
-    let abs = |field| at(Resolve::Abs { field });
-    if bitness == 64 {
-        let rip =
-            insn.is_ip_rel_memory_operand() && insn.ip_rel_memory_address() as usize == target;
-        return (rip && co.has_displacement()).then(|| {
+    if bitness == 64 && insn.is_ip_rel_memory_operand() {
+        let rip = insn.ip_rel_memory_address() as usize == target && co.has_displacement();
+        return rip.then(|| {
             at(Resolve::Rip {
                 field: co.displacement_offset(),
                 len: insn.len(),
             })
         });
     }
-    if absolute_address(insn) == Some(target) && co.has_displacement() {
+    // Only a field as wide as a pointer holds a whole address, which `resolve_match` reads back.
+    let width = bitness as usize / 8;
+    let abs = |field| at(Resolve::Abs { field });
+    if absolute_address(insn) == Some(target) && co.displacement_size() == width {
         return Some(abs(co.displacement_offset()));
     }
     let imm = (0..insn.op_count()).any(|i| {
-        matches!(
-            insn.op_kind(i),
-            OpKind::Immediate32 | OpKind::Immediate32to64
-        ) && insn.immediate(i) as usize == target
+        matches!(insn.op_kind(i), OpKind::Immediate32 | OpKind::Immediate64)
+            && insn.immediate(i) as usize == target
     });
-    (imm && co.immediate_size() == 4).then(|| abs(co.immediate_offset()))
+    (imm && co.immediate_size() == width).then(|| abs(co.immediate_offset()))
 }
 
 /// Returns the `bytes` of one instruction with its address-bearing bytes as wildcards.
@@ -376,4 +375,52 @@ pub(crate) fn mask(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How the first instruction in `code` leads to `target`.
+    fn leads_to(bitness: u32, code: &[u8], target: usize) -> Option<Resolve> {
+        let mut d = Decoder::with_ip(bitness, code, 0x1000, DecoderOptions::NONE);
+        let insn = d.decode();
+        let co = d.get_constant_offsets(&insn);
+        reference(&insn, co, target, bitness).map(|r| r.resolve)
+    }
+
+    #[test]
+    fn code_names_addresses_relative_and_whole() {
+        // The instructions are mov rax, [rip+0x10], mov rax, 0x1122334455667788 and mov eax, [0x1122334455667788].
+        let rip = Resolve::Rip { field: 3, len: 7 };
+        let load = b"\x48\x8b\x05\x10\x00\x00\x00";
+        assert_eq!(leads_to(64, load, 0x1017), Some(rip));
+        assert_eq!(leads_to(64, load, 0x1018), None);
+        #[cfg(target_pointer_width = "64")]
+        {
+            let far = 0x1122_3344_5566_7788;
+            let imm = b"\x48\xb8\x88\x77\x66\x55\x44\x33\x22\x11";
+            assert_eq!(leads_to(64, imm, far), Some(Resolve::Abs { field: 2 }));
+            let moffs = b"\xa1\x88\x77\x66\x55\x44\x33\x22\x11";
+            assert_eq!(leads_to(64, moffs, far), Some(Resolve::Abs { field: 1 }));
+        }
+        // A 4-byte field in 64-bit code, as in mov eax, 0x401000, is no whole pointer.
+        let short = b"\xb8\x00\x10\x40\x00";
+        assert_eq!(leads_to(64, short, 0x40_1000), None);
+        // In 32-bit code the same bytes name the address, and so do mov eax, [0x401000] and mov ecx, [0x401000].
+        assert_eq!(
+            leads_to(32, short, 0x40_1000),
+            Some(Resolve::Abs { field: 1 })
+        );
+        let moffs = b"\xa1\x00\x10\x40\x00";
+        assert_eq!(
+            leads_to(32, moffs, 0x40_1000),
+            Some(Resolve::Abs { field: 1 })
+        );
+        let modrm = b"\x8b\x0d\x00\x10\x40\x00";
+        assert_eq!(
+            leads_to(32, modrm, 0x40_1000),
+            Some(Resolve::Abs { field: 2 })
+        );
+    }
 }

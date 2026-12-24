@@ -146,7 +146,7 @@ fn scan_tools() -> Vec<Json> {
                    "module": {"type": "string", "description": "Search only this module's image"},
                    "scope": scope(), "align": {"type": "integer"},
                    "rip": {"type": "array", "items": {"type": "integer"}, "description": "[displacement offset, instruction length] of a RIP-relative operand"},
-                   "abs": {"type": "integer", "description": "Offset of an absolute address (32-bit code)"},
+                   "abs": {"type": "integer", "description": "Offset of an absolute address, as wide as a pointer"},
                    "offset": offset(), "limit": limit()}),
             &["target", "pattern"],
         ),

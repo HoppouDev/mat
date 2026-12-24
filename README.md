@@ -88,7 +88,7 @@ mat disasm app module.dll+0x5678 -n 10    # read the code around a reference
 
 Signatures wildcard displacements, branch offsets and addresses, and grow one instruction at a time until they match only once in the module (at most 100 bytes for code, 250 at a reference).
 Every printed signature was checked to match once and lead back to the address.
-32-bit code names statics by absolute address, so its signatures use `--abs <offset>` instead of `--rip`.
+32-bit code names statics by absolute address, and some 64-bit code does too, so its signatures use `--abs <offset>` instead of `--rip`.
 
 ## Other commands
 
