@@ -24,8 +24,13 @@ fn own_pointer_width_and_start_time_are_detected() {
     assert!(p.is_run_started_at(p.start_time()));
     // Platforms without start times can't tell runs apart.
     assert!(p.is_run_started_at(None));
+    assert!(p.is_same_run());
     #[cfg(target_os = "linux")]
-    assert!(!p.is_run_started_at(p.start_time().map(|t| t + 1)));
+    {
+        let later = p.start_time().map(|t| t + 1);
+        assert!(!p.is_run_started_at(later));
+        assert!(!Process { start: later, ..p }.is_same_run());
+    }
 }
 
 #[test]

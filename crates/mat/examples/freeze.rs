@@ -21,6 +21,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let p = Process::open(pid)?;
     let mods = p.modules()?;
     loop {
+        if !p.is_same_run() {
+            return Err("the process ended and another one has its pid".into());
+        }
         match p.resolve_with(&mods, &expr) {
             Ok(r) => p.write_bytes(r.addr, &value.to_bytes())?,
             Err(e) if e.is_fatal() => return Err(e.into()),

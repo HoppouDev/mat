@@ -294,6 +294,13 @@ impl Process {
         self.start.zip(start).is_none_or(|(now, then)| now == then)
     }
 
+    /// Returns whether the pid still belongs to the run that was opened, which holds where the platform can't tell.
+    ///
+    /// Reads and writes don't check this, so a program that keeps a `Process` for long asks before it writes.
+    pub fn is_same_run(&self) -> bool {
+        self.is_run_started_at(sys::start_time(self.pid))
+    }
+
     /// Returns the pointer width in bytes.
     pub fn ptr_size(&self) -> usize {
         self.ptr_size
@@ -463,6 +470,7 @@ impl Process {
     ///
     /// A check of the target's regions means nothing is half-written and no page protection changes.
     /// On Linux a write within one page skips that check, because `process_vm_writev` refuses a page that is not writable and one page cannot be half-written, and the check then runs only to explain a failure.
+    /// Nothing checks that the pid still belongs to the same run, so call [`Process::is_same_run`] first when `self` was opened long ago.
     ///
     /// # Errors
     ///

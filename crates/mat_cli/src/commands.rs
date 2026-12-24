@@ -466,6 +466,9 @@ pub(crate) fn watch(ctx: &Ctx, a: &WatchArgs) -> anyhow::Result<()> {
     let mut mods = Vec::new();
     let mut last = Vec::new();
     loop {
+        if !p.is_same_run() {
+            bail!("process {} ended and a new process has its pid", p.pid());
+        }
         let mut cells = Vec::with_capacity(exprs.len());
         for e in exprs {
             let read = p

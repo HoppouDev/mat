@@ -198,6 +198,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - Refresh a table of addresses with `p.read_values(&addrs, ty)`, which gives `None` where an address is unreadable.
 - Draw hex views from `p.read_runs(addr, len)`, which also returns the readable runs.
 - `mat::processes()` lists processes for a picker.
+- Check `p.is_same_run()` before a write when the `Process` was opened long ago, because the pid can belong to a new process by then.
 - A GUI binary needs the same `setcap` as `mat` (see [Permissions](#permissions)).
 
 ## MCP server
