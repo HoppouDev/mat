@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use mat::{Cand, Pid, Process, ValueType};
 
-use crate::files::{create_private, with_suffix};
+use crate::files::{with_suffix, write_beside};
 
 /// The header's start, with the format version.
 const MAGIC: &str = "# mat 2";
@@ -35,10 +35,26 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    /// Saves the session through `<path>.tmp`, so a failed write keeps the old session.
+    /// Saves the session and moves the one before it into the history.
+    ///
+    /// A failed write keeps the old session current and deletes this one's snapshot, which nothing else names.
     pub(crate) fn save(&self, path: &Path) -> anyhow::Result<()> {
-        let tmp = with_suffix(path, ".tmp");
-        let mut out = BufWriter::new(create_private(&tmp)?);
+        let saved = write_beside(path, |file| self.write(file)).and_then(|(tmp, ())| {
+            push_history(path)?;
+            std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+        });
+        if saved.is_err()
+            && let Some(snap) = &self.snapshot
+        {
+            // The failed save matters more than a leftover file.
+            let _ = std::fs::remove_file(snap);
+        }
+        saved
+    }
+
+    /// Writes the header and the candidates.
+    fn write(&self, file: &mut File) -> anyhow::Result<()> {
+        let mut out = BufWriter::new(file);
         write!(out, "{MAGIC} pid={} type={}", self.pid, self.ty)?;
         if let Some(t) = self.start {
             write!(out, " start={t}")?;
@@ -56,7 +72,6 @@ impl Session {
             writeln!(out, "{addr:#x} {v}")?;
         }
         out.flush()?;
-        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
         Ok(())
     }
 
@@ -167,7 +182,7 @@ fn remove_if_unused(path: &Path, snap: Option<PathBuf>) -> anyhow::Result<()> {
 }
 
 /// Moves the session to `<path>.1`, shifting older ones and dropping the oldest.
-pub(crate) fn push_history(path: &Path) -> anyhow::Result<()> {
+fn push_history(path: &Path) -> anyhow::Result<()> {
     if !path.exists() {
         return Ok(());
     }
@@ -236,6 +251,32 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_save_keeps_the_session_and_its_history() {
+        let dir = std::env::temp_dir().join(format!("mat-cli-failed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cands.txt");
+        let snap = new_snapshot_path(&path);
+        let session = |pid: i32, snapshot: Option<PathBuf>| Session {
+            pid: Pid::new(pid).unwrap(),
+            start: None,
+            ty: ValueType::U32,
+            align: None,
+            snapshot,
+            cands: vec![],
+        };
+        session(1, None).save(&path).unwrap();
+        // A folder where the temporary file goes makes the write fail.
+        std::fs::create_dir(with_suffix(&path, ".tmp")).unwrap();
+        std::fs::write(&snap, b"").unwrap();
+        assert!(session(2, Some(snap.clone())).save(&path).is_err());
+        let current = Session::load(&path).unwrap();
+        let (moved, left) = (generation(&path, 1).exists(), snap.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(current, session(1, None));
+        assert!(!moved && !left, "moved {moved}, snapshot left {left}");
+    }
+
+    #[test]
     fn history_undoes_and_drops_unused_snapshots() {
         let dir = std::env::temp_dir().join(format!("mat-cli-hist-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -254,7 +295,6 @@ mod tests {
         std::fs::write(&snap, b"").unwrap();
         session(0, Some(snap.clone())).save(&path).unwrap();
         for n in 1..=3 {
-            push_history(&path).unwrap();
             session(n, None).save(&path).unwrap();
         }
         undo(&path).unwrap();
@@ -266,7 +306,6 @@ mod tests {
         assert!(undo(&path).is_err());
         // Pushing past the depth drops generation 0 and its snapshot.
         for n in 1..=HISTORY as i32 + 1 {
-            push_history(&path).unwrap();
             session(n, None).save(&path).unwrap();
             assert_eq!(snap.exists(), n <= HISTORY as i32, "after {n} pushes");
         }

@@ -18,9 +18,9 @@ use crate::args::{
     OffsetArgs, PsArgs, PtrscanArgs, ReadArgs, RefsArgs, ResolveArgs, ScanCmd, SessionArgs,
     SigArgs, Target, TargetArgs, WatchArgs, WriteArgs, shell_word,
 };
-use crate::files::{create_private, replace_private, with_suffix};
+use crate::files::{replace_private, with_suffix, write_beside};
 use crate::output::{SHOW, hexdump, joined, print_json, readable, report, with_progress};
-use crate::session::{self, Session, new_snapshot_path, push_history};
+use crate::session::{self, Session, new_snapshot_path};
 
 /// How results are printed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,14 +290,13 @@ pub(crate) fn scan(ctx: &Ctx, a: &ScanCmd) -> anyhow::Result<()> {
             Some(cond) => s.cands = p.scan(ty, &cond, &opts)?,
             None => {
                 let snap = new_snapshot_path(path);
-                let mut file = create_private(&snap)?;
-                p.dump(&opts, &mut file)?;
+                let (written, _) = write_beside(&snap, |file| Ok(p.dump(&opts, file)?))?;
+                std::fs::rename(&written, &snap)?;
                 s.snapshot = Some(snap);
             }
         }
         Ok(())
     })?;
-    push_history(path)?;
     s.save(path)?;
     report(&s, path, ctx.format)
 }
@@ -312,19 +311,18 @@ pub(crate) fn filter(ctx: &Ctx, a: &FilterCmd) -> anyhow::Result<()> {
     match s.snapshot.take() {
         None => s.cands = p.filter(s.ty, &s.cands, &cond)?,
         Some(snap) => {
-            let next = with_suffix(&snap, ".tmp");
             let mut input =
                 File::open(&snap).with_context(|| format!("opening {}", snap.display()))?;
-            let mut out = create_private(&next)?;
-            let kept = with_progress(|progress| {
-                let opts = ScanOptions {
-                    align: s.align,
-                    progress: Some(progress),
-                    ..Default::default()
-                };
-                p.filter_snapshot(s.ty, &opts, &cond, &mut input, &mut out)
+            let (next, kept) = write_beside(&snap, |out| {
+                with_progress(|progress| {
+                    let opts = ScanOptions {
+                        align: s.align,
+                        progress: Some(progress),
+                        ..Default::default()
+                    };
+                    Ok(p.filter_snapshot(s.ty, &opts, &cond, &mut input, out)?)
+                })
             })?;
-            drop(out);
             // The history still uses the old snapshot, so it stays.
             if kept <= SNAPSHOT_LIST_MAX {
                 s.cands = mat::snapshot_cands(&mut File::open(&next)?, s.ty, s.align)?;
@@ -337,7 +335,6 @@ pub(crate) fn filter(ctx: &Ctx, a: &FilterCmd) -> anyhow::Result<()> {
             }
         }
     }
-    push_history(path)?;
     s.save(path)?;
     report(&s, path, ctx.format)
 }
