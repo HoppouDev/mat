@@ -48,14 +48,14 @@ When a call carries `_meta.progressToken`, the server sends `notifications/progr
 | `read_values` | `resolve_cached`, `read_bytes` |
 | `resolve` | `resolve` |
 | `inspect` | `inspect` |
-| `scan_start` | `scan`, `dump` |
+| `scan_start` | `scan`, `snapshot` |
 | `scan_filter` | `filter`, `filter_snapshot` |
 | `scan_undo` | (search) |
 | `scan_results` | `read_values` |
 | `find` | `find_pattern`, `resolve_match` |
 | `find_refs` | `refs` |
 | `pointer_scan` | `pointer_scan` (keeps every chain) |
-| `pointer_verify` | `resolve_cached` on the kept or given chains |
+| `pointer_verify` | `verify_chains` on the kept or given chains |
 | `disassemble` | `disassemble` |
 | `find_code_refs` | `code_refs` |
 | `make_signature` | `signatures` |
@@ -70,6 +70,7 @@ The cap limits what a call returns, not what it reads, so `make_signature` and `
 The scan lives in memory, like the CLI's session file: the current step and five to undo, each a candidate list or a snapshot file.
 `filter` borrows the current step's list, so steps are never copied, and a snapshot becomes a list once at most 100 000 candidates are left.
 A new scan drops the steps of the one before it.
+A call that fails or is cancelled changes neither the scan nor the kept chains, and `pointer_verify` also keeps them when none leads to the address, since the address may be wrong.
 A filter refuses a process whose start time changed, because a new process reused the pid.
 Snapshots live in a temp dir only the user can read, one per search.
 On Unix a snapshot file loses its name as soon as it is open, so a killed server leaves only an empty dir.

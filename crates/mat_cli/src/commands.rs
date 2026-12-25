@@ -298,7 +298,7 @@ pub(crate) fn scan(ctx: &Ctx, a: &ScanCmd) -> anyhow::Result<()> {
             Some(cond) => s.cands = p.scan(ty, &cond, &opts)?,
             None => {
                 let snap = new_snapshot_path(path);
-                let dump = |file: &mut File| Ok(p.dump(&opts, file)?);
+                let dump = |file: &mut File| Ok(p.snapshot(ty, &opts, file)?);
                 let (written, _) = write_beside(&snap, Readers::User, dump)?;
                 std::fs::rename(&written, &snap)?;
                 s.snapshot = Some(snap);
@@ -592,7 +592,6 @@ pub(crate) fn ptrscan(ctx: &Ctx, a: &PtrscanArgs) -> anyhow::Result<()> {
 
 /// Returns the chains saved in `out` that still lead to `addr`.
 fn verify_chains(p: &Process, addr: usize, out: &Path) -> anyhow::Result<Vec<Expr>> {
-    let mods = p.modules()?;
     let text =
         std::fs::read_to_string(out).with_context(|| format!("reading {}", out.display()))?;
     let saved = text
@@ -600,10 +599,7 @@ fn verify_chains(p: &Process, addr: usize, out: &Path) -> anyhow::Result<Vec<Exp
         .map(Expr::parse)
         .collect::<Result<Vec<_>, _>>()?;
     let before = saved.len();
-    let kept: Vec<Expr> = saved
-        .into_iter()
-        .filter(|e| p.resolve_with(&mods, e).is_ok_and(|r| r.addr == addr))
-        .collect();
+    let kept = p.verify_chains(&saved, addr)?;
     if kept.is_empty() {
         bail!(
             "none of the {before} chains lead to {addr:#x}, {} left unchanged",
@@ -659,20 +655,48 @@ pub(crate) fn completions(a: &CompletionsArgs) {
     clap_complete::generate(a.shell, &mut Cli::command(), "mat", &mut std::io::stdout());
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::args::Cmd;
+    use clap::Parser;
+
+    /// Settings for a command run without flags.
+    const PLAIN: Ctx = Ctx {
+        format: Format::Text,
+        ptr_size: None,
+    };
 
     #[test]
-    fn chains_can_go_to_a_device() {
-        let ctx = Ctx {
-            format: Format::Text,
-            ptr_size: None,
+    fn a_scan_with_a_bad_alignment_keeps_the_old_session() {
+        let me = std::process::id().to_string();
+        let dir = std::env::temp_dir().join(format!("mat-cli-align-{me}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cands.txt");
+        std::fs::write(&path, "the session before").unwrap();
+        let cands = path.to_str().unwrap();
+        let args = ["mat", "scan", &me, "--align", "3", "-c", cands, "unknown"];
+        let Cmd::Scan(a) = Cli::try_parse_from(args).unwrap().cmd else {
+            panic!("not a scan");
         };
+        let err = scan(&PLAIN, &a).unwrap_err();
+        let (left, files) = (std::fs::read(&path), std::fs::read_dir(&dir).unwrap());
+        let files = files.count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(err.to_string().contains("alignment"), "{err}");
+        assert_eq!(
+            (left.unwrap().as_slice(), files),
+            (&b"the session before"[..], 1)
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn chains_can_go_to_a_device() {
         let link = std::env::temp_dir().join(format!("mat-cli-chains-{}", std::process::id()));
         // A link, because only root could show what happens to the device itself.
         std::os::unix::fs::symlink("/dev/null", &link).unwrap();
-        let saved = save_chains(&ctx, &[], &link);
+        let saved = save_chains(&PLAIN, &[], &link);
         let is_link = link.is_symlink();
         std::fs::remove_file(&link).unwrap();
         saved.unwrap();

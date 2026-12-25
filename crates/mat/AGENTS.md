@@ -58,7 +58,7 @@ An error from writing the dump file aborts the dump.
 Scans and pattern searches run one region per thread and return hits in address order.
 Reads overlap by the value or pattern length, so nothing straddling a 1 MiB read is missed.
 Pages freed or protected since the regions were listed are read around, even a region's first one, and only a mapped file or device whose first page is unreadable is skipped whole.
-An unknown-value scan starts with `Process::dump` over the scan's scope and narrows with `filter_snapshot`, which writes only the runs of slots that still match, so millions of candidates stay compact.
+An unknown-value scan starts with `Process::snapshot`, a dump over the scan's scope that checks the alignment first, and narrows with `filter_snapshot`, which writes only the runs of slots that still match, so millions of candidates stay compact.
 `find_pattern` and `find_signature` take a `Pattern` (hex bytes with `??` wildcards, exact bytes, or UTF-16 text).
 `rip_target` follows an x86-64 RIP-relative operand.
 `parse_number` parses the decimal or `0x` hex numbers that expressions and front ends take.
@@ -96,7 +96,7 @@ A location already reached by a shorter path is not expanded again, which keeps 
 The last level reads only module images, since nothing stored elsewhere can start a chain.
 `PtrScanOptions::max_pointers` (10 000 000 by default) caps the pointers held in memory, and a search past it fails with `Error::TooManyPointers`, which names the level.
 Results are `Expr` chains, shortest first, and among equally long ones each static's nearest chain comes before the others.
-Resolving one again later with `resolve_with` is how a chain is checked after a restart.
+After a restart `verify_chains` keeps the chains that still lead to an address, and fails when the process is out of reach instead of calling every chain wrong.
 Every resolve returns a `Resolved` with the addresses it read pointers from and the final address.
 Long-running readers use `resolve_cached`, which loads the module list on first use and reloads it once when a module is missing, so a module loaded later is found.
 

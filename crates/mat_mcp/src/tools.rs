@@ -175,7 +175,7 @@ fn pointer_tools() -> Vec<Json> {
         ),
         tool(
             "pointer_verify",
-            "Keep only the chains that still lead to an address, for example after restarting the program and finding the value again. Checks the chains kept from pointer_scan, or the given ones.",
+            "Keep only the chains that still lead to an address, for example after restarting the program and finding the value again. Checks the chains kept from pointer_scan, or the given ones. When none leads there, the kept chains stay as they were.",
             &json!({"target": target(), "address": addr(),
                    "chains": {"type": "array", "items": addr()}, "offset": offset(), "limit": limit()}),
             &["target", "address"],
@@ -296,7 +296,7 @@ impl Tools {
             "find" => find(allow, args, progress),
             "find_refs" => find_refs(allow, args, progress),
             "pointer_scan" => self.pointer_scan(args, progress),
-            "pointer_verify" => self.pointer_verify(args),
+            "pointer_verify" => self.pointer_verify(args, progress),
             "disassemble" => disassemble(allow, args),
             "find_code_refs" => find_code_refs(allow, args, progress),
             "make_signature" => make_signature(allow, args, progress),
@@ -346,19 +346,23 @@ impl Tools {
         reply
     }
 
-    fn pointer_verify(&mut self, args: &Json) -> anyhow::Result<Json> {
+    fn pointer_verify(&mut self, args: &Json, progress: &Progress) -> anyhow::Result<Json> {
         let p = open(&self.allow, args)?;
         let at = address(&p, args, "address")?;
-        if let Some(given) = args["chains"].as_array() {
-            self.chains = (given.iter())
+        let given = args["chains"].as_array().map(|given| {
+            (given.iter())
                 .map(|c| expr(c.as_str().context("each chain must be a string")?))
-                .collect::<anyhow::Result<_>>()?;
+                .collect::<anyhow::Result<Vec<_>>>()
+        });
+        let given = given.transpose()?;
+        let chains = given.as_deref().unwrap_or(&self.chains);
+        let kept = p.verify_chains(chains, at)?;
+        let reply = chains_json(&kept, chains.len(), args);
+        // One wrong address must not cost the chains of a long scan, and a cancelled call has no reply that tells.
+        if !kept.is_empty() && !progress.is_cancelled() {
+            self.chains = kept;
         }
-        let before = self.chains.len();
-        let mut mods = Vec::new();
-        self.chains
-            .retain(|c| p.resolve_cached(&mut mods, c).is_ok_and(|r| r.addr == at));
-        chains_json(&self.chains, before, args)
+        reply
     }
 }
 
@@ -798,6 +802,7 @@ fn make_signature(allow: &Allow, args: &Json, progress: &Arc<Progress>) -> anyho
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
     fn a_cancelled_pointer_scan_keeps_the_last_chains() {
@@ -811,5 +816,53 @@ mod tests {
         let scanned = tools.call("pointer_scan", &args, &progress).unwrap();
         assert!(scanned.is_ok(), "{scanned:?}");
         assert_eq!(tools.chains, [expr("0x10").unwrap()]);
+    }
+
+    static KEPT: AtomicU32 = AtomicU32::new(0x3a7c_91d5);
+
+    /// Tools that may read this process, and its pid as a target.
+    fn own_tools() -> (Tools, String) {
+        let me = std::process::id().to_string();
+        let allow = Allow::from_args(["--allow".to_owned(), me.clone()]).unwrap();
+        (Tools::new(allow), me)
+    }
+
+    #[test]
+    fn chains_survive_a_wrong_address_and_a_cancel() {
+        let (mut tools, me) = own_tools();
+        let at = hex(KEPT.as_ptr() as usize);
+        let chains = [expr(&at).unwrap(), expr("0x10").unwrap()];
+        tools.chains = chains.to_vec();
+        let (run, cancelled) = (Arc::default(), Arc::new(Progress::default()));
+        cancelled.cancel();
+        let mut verify = |address: &str, progress: &Arc<Progress>| {
+            let args = json!({"target": me, "address": address});
+            let reply = tools.call("pointer_verify", &args, progress).unwrap();
+            (reply.unwrap()["total"].clone(), tools.chains.clone())
+        };
+        assert_eq!(verify("0x20", &run), (json!(0), chains.to_vec()));
+        assert_eq!(verify(&at, &cancelled).1, chains);
+        assert_eq!(verify(&at, &run), (json!(1), chains[..1].to_vec()));
+    }
+
+    #[test]
+    fn a_scan_survives_a_bad_alignment_and_a_cancelled_filter() {
+        let (mut tools, me) = own_tools();
+        let value = KEPT.load(Ordering::Relaxed);
+        let (run, cancelled) = (Arc::default(), Arc::new(Progress::default()));
+        cancelled.cancel();
+        let start = json!({"target": me, "type": "u32", "condition": "eq", "value": value});
+        let first = tools.call("scan_start", &start, &run).unwrap().unwrap();
+        let unknown = json!({"target": me, "type": "u32", "condition": "unknown", "align": 3});
+        assert!(tools.call("scan_start", &unknown, &run).unwrap().is_err());
+        let same = json!({"condition": "unchanged"});
+        let filtered = tools.call("scan_filter", &same, &cancelled).unwrap();
+        assert!(filtered.is_err());
+        let now = tools.search.current().unwrap();
+        assert_eq!(json!(now.cands.len()), first["count"]);
+        assert!(
+            tools.search.undo().is_err(),
+            "the cancelled filter left a step"
+        );
     }
 }

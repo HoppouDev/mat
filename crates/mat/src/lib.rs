@@ -672,6 +672,29 @@ impl Process {
         }
     }
 
+    /// Returns the `chains` that lead to `target` now, in their order.
+    ///
+    /// A chain with a missing module or an unreadable pointer leads nowhere.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Denied`] or [`Error::Gone`] when the process is out of reach, which says nothing about the chains.
+    pub fn verify_chains(&self, chains: &[Expr], target: usize) -> Result<Vec<Expr>> {
+        let mods = match chains.iter().any(Expr::uses_modules) {
+            true => self.modules()?,
+            false => Vec::new(),
+        };
+        let mut kept = Vec::new();
+        for chain in chains {
+            match self.resolve_with(&mods, chain) {
+                Ok(to) if to.addr == target => kept.push(chain.clone()),
+                Err(e) if e.is_fatal() => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(kept)
+    }
+
     fn os_error(&self, addr: usize, e: std::io::Error) -> Error {
         Error::from_os(self.pid, addr, e)
     }

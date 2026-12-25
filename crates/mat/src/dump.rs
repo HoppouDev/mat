@@ -6,7 +6,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use crate::error::{Error, Result};
 use crate::progress::{self, Progress};
 use crate::scan::{self, ScanOptions};
-use crate::{Process, Region};
+use crate::{Process, Region, ValueType};
 
 /// Bytes of a record header, the start address and the length.
 pub(crate) const RECORD_HEADER_LEN: u64 = 16;
@@ -28,13 +28,22 @@ impl Process {
     /// Writes the readable regions in `opts.scope` to `out` and returns the bytes written.
     ///
     /// Unreadable regions are skipped.
-    /// The dump also serves as the snapshot for an unknown-value scan.
     ///
     /// # Errors
     ///
     /// Returns a fatal error when the process is out of reach, [`Error::Cancelled`], or [`Error::Io`] when writing `out` fails.
     pub fn dump(&self, opts: &ScanOptions, out: &mut File) -> Result<usize> {
         self.dump_regions(&self.scope_regions(&opts.scope)?, out, opts.progress())
+    }
+
+    /// Dumps as [`Process::dump`] does, to start a scan for an unknown value of `ty` that [`Process::filter_snapshot`] narrows.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Process::dump`] does, or with [`Error::Invalid`] for an alignment that `ty` can't have, before anything is written.
+    pub fn snapshot(&self, ty: ValueType, opts: &ScanOptions, out: &mut File) -> Result<usize> {
+        opts.align_for(ty.size())?;
+        self.dump(opts, out)
     }
 
     pub(crate) fn dump_regions(

@@ -1276,6 +1276,40 @@ fn unreadable_process_is_an_error_not_zero_results() {
             .unwrap_err()
             .is_fatal()
     );
+    let chain = [Expr::chain(Expr::Num(0x1000), &[0x10])];
+    assert!(p.verify_chains(&chain, 0x10).unwrap_err().is_fatal());
+}
+
+#[test]
+fn only_chains_that_lead_to_the_target_are_kept() {
+    let p = me();
+    let pointer = Box::new(0x1000usize);
+    let start = || Expr::Num(&*pointer as *const usize as usize);
+    let chains = [
+        Expr::chain(start(), &[0x10]),
+        Expr::chain(start(), &[0x20]),
+        Expr::chain(Expr::Num(0x10), &[0x10]),
+        Expr::Add(
+            Box::new(Expr::Module("no-such-module".into())),
+            Box::new(Expr::Num(0x1010)),
+        ),
+    ];
+    assert_eq!(p.verify_chains(&chains, 0x1010).unwrap(), chains[..1]);
+}
+
+#[test]
+fn a_snapshot_with_a_bad_alignment_writes_nothing() {
+    let path = std::env::temp_dir().join(format!("mat-align-{}.bin", std::process::id()));
+    let mut file = File::create(&path).unwrap();
+    let opts = ScanOptions {
+        align: Some(3),
+        ..Default::default()
+    };
+    let err = me().snapshot(ValueType::U32, &opts, &mut file).unwrap_err();
+    let len = file.metadata().unwrap().len();
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
+    assert_eq!(len, 0);
 }
 
 #[test]

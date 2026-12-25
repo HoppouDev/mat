@@ -177,10 +177,11 @@ impl Search {
             Some(c) => step.cands = p.scan(ty, &c, opts)?,
             None => {
                 let snap = Snapshot::create(self.snapshot_path()?)?;
-                p.dump(opts, &mut snap.file()?)?;
+                p.snapshot(ty, opts, &mut snap.file()?)?;
                 step.snapshot = Some(snap);
             }
         }
+        not_cancelled(opts.progress.as_deref())?;
         self.replace(step)
     }
 
@@ -219,8 +220,17 @@ impl Search {
                 }
             }
         }
+        not_cancelled(Some(progress))?;
         self.push(step)
     }
+}
+
+/// Fails once the call was cancelled, because the client gets no reply that tells it about a new step.
+fn not_cancelled(progress: Option<&Progress>) -> anyhow::Result<()> {
+    if progress.is_some_and(Progress::is_cancelled) {
+        bail!("cancelled");
+    }
+    Ok(())
 }
 
 /// Creates `dir` readable only by the user.
