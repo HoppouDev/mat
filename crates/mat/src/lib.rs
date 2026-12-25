@@ -15,6 +15,8 @@ mod error;
 mod expr;
 mod image;
 mod inspect;
+#[doc(hidden)]
+pub mod next;
 mod pattern;
 mod pid;
 mod procs;
