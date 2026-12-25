@@ -651,18 +651,19 @@ fn one_mapping_is_looked_up_as_the_whole_list_has_it() {
     let base = rw_then_ro_pages();
     let range = Addr::from(base + 8)..Addr::from(base + 4100);
     let found = os::regions_in(p.pid(), &range).unwrap();
-    let all = p.regions().unwrap();
-    let listed = all
-        .iter()
-        .filter(|r| r.start < range.end && range.start < r.end);
-    let known = |r: &Region| (r.start, r.end, r.perms(), r.shared);
-    let (found, listed): (Vec<_>, Vec<_>) = (
-        found.iter().map(known).collect(),
-        listed.map(known).collect(),
+    let listed = p.map().unwrap();
+    // Only the pages of this test, because other tests' threads map memory next to them.
+    for page in [base, base + 4096].map(Addr::from) {
+        let one = found.iter().find(|r| r.contains(page)).unwrap();
+        let same = listed.region_at(page).unwrap();
+        assert_eq!((one.perms(), one.shared), (same.perms(), same.shared));
+    }
+    assert!(
+        found
+            .iter()
+            .all(|r| r.start < range.end && range.start < r.end)
     );
     unmap_pages(base, 8192);
-    assert_eq!(found, listed);
-    assert_eq!(found.len(), 2);
     assert!(
         os::regions_in(p.pid(), &(Addr::new(0x10)..Addr::new(0x20)))
             .unwrap()
