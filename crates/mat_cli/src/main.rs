@@ -35,6 +35,7 @@ fn run(ctx: &Ctx, cmd: &Cmd) -> anyhow::Result<()> {
         Cmd::Maps(a) => commands::maps(ctx, a),
         Cmd::Modules(a) => commands::modules(ctx, a),
         Cmd::Symbols(a) => commands::symbols(ctx, a),
+        Cmd::Classes(a) => commands::classes(ctx, a),
         Cmd::Ps(a) => commands::ps(ctx, a),
         Cmd::Read(a) => commands::read(ctx, a),
         Cmd::Inspect(a) => commands::inspect(ctx, a),

@@ -77,8 +77,10 @@ pub(crate) enum Cmd {
     Maps(TargetArgs),
     /// Lists loaded modules.
     Modules(TargetArgs),
-    /// Lists the functions and variables a module exports, for addresses such as `module.dll!name`.
+    /// Lists the functions and variables a module exports, or an assembly's static fields, for addresses such as `module.dll!name`.
     Symbols(SymbolsArgs),
+    /// Lists the classes a Mono or .NET program has loaded, or only those whose name contains some text.
+    Classes(ClassesArgs),
     /// Lists processes, or only those a target name matches.
     Ps(PsArgs),
     /// Hex-dumps bytes at an address, or prints values with --type.
@@ -130,6 +132,13 @@ pub(crate) struct TargetArgs {
 pub(crate) struct SymbolsArgs {
     pub target: Target,
     pub module: String,
+}
+
+/// Arguments of `mat classes`.
+#[derive(Args)]
+pub(crate) struct ClassesArgs {
+    pub target: Target,
+    pub name: Option<String>,
 }
 
 /// Arguments of `mat ps`.

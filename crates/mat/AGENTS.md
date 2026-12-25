@@ -17,6 +17,7 @@ What both front ends need belongs here too, such as `Target` (a process or a dum
 | `scan/` | The scan engine, sessions and what they look for |
 | `pieces.rs`, `search.rs`, `pattern.rs`, `fields.rs` | Splitting work over all cores, searches, and what they match |
 | `expr.rs`, `resolver.rs`, `watch.rs`, `chains.rs` | Address expressions, resolving them for long, changes, and pointer chains |
+| `managed/` | Classes, fields and objects of Mono and .NET programs |
 | `code/`, `patch.rs` | Disassembly, code references, signatures, and changes to code |
 | `types.rs`, `value.rs` | Slot guesses and C++ class names, and number types with their conditions |
 
@@ -92,7 +93,7 @@ Results are `Expr` chains, shortest first, and among equally long ones each stat
 
 ## Addresses
 
-An `Expr` has numbers, module names, `module!symbol`, `+`/`-`, and `[x]` to read the pointer at `x`, so `[[m.dll+0x10]+0x8]+0x48` is a pointer chain (`Expr::chain` builds one from a start and offsets).
+An `Expr` has numbers, module names, `module!symbol`, `assembly!Class.field`, `+`/`-`, and `[x]` to read the pointer at `x`, so `[[m.dll+0x10]+0x8]+0x48` is a pointer chain (`Expr::chain` builds one from a start and offsets).
 A `+` or `-` ends a name only when a number or `[` follows it, so names such as `libstdc++.so.6` work.
 Names with spaces are quoted, and every expression prints so that it parses again.
 Arithmetic that overflows is an error.
@@ -111,6 +112,26 @@ Neighbouring anonymous mappings are never counted as part of a module, since the
 `symbols` reads the PE export directory, or the ELF dynamic symbol table, whose length only its hash tables tell.
 It leaves out forwarded exports, imports, thread-local variables and old versions of a symbol.
 An indirect function of glibc, such as `memcpy`, has the address of its resolver.
+For an assembly it lists the static fields instead.
+
+## Mono and .NET
+
+`managed/` reads the runtime's own data about classes, and `Managed` hides which of the two runtimes it is.
+`Map` looks for it once, when something first asks, in modules named like a runtime and in the main program, which can contain it.
+Assemblies need no mapped module, so names in expressions and `symbols` try a module's exports first and then the assemblies.
+
+`mono.rs` takes the layout from the code of the runtime's accessors, such as `mono_class_get_image`, which `accessor.rs` decodes without following jumps, so it needs no table for each version.
+Members without an accessor lie at a fixed distance from one that has, counted in pointers.
+What differs between versions is measured on `System.Object` and `System.String`, and a runtime where that fails is refused.
+Mono needs the `disasm` feature.
+
+`net.rs` takes it from the JSON description that .NET 9 and later export (`descriptor.rs`), and names and types from the assemblies' metadata (`metadata.rs`).
+.NET 9 describes less, so its gaps are filled by the distance to a neighbour, and its list of assemblies is searched for.
+A description whose contracts have another version than 1 is refused, because its rules may differ.
+
+Everything read from the target can be damaged or change meanwhile: bound each list, length and depth, and check that parts point back at each other.
+`Error::NoObject` means that a name is right but leads nowhere yet, such as past a null reference.
+The tests build one small program for each runtime and width (`managed/fixture.rs`), and every check runs on all of them.
 
 ## Structs and classes
 

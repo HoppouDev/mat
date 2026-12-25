@@ -105,6 +105,9 @@ pub enum Error {
         /// The name asked for.
         name: String,
     },
+    /// The name of a class or field in a Mono or .NET program that leads nowhere at the moment, such as past a null reference.
+    #[error("{0}")]
+    NoObject(String),
     /// No running process has this name.
     #[error("no process named {0}")]
     NoProcess(String),

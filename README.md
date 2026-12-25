@@ -101,6 +101,27 @@ Address expressions work everywhere an address is taken: `0x7f00`, `module.dll+0
 A module name with spaces needs double quotes, as in `mat read app '"my module.dll"+0x10'`.
 `mat resolve app '<expr>'` prints each pointer the expression follows.
 
+## Unity, Mono and .NET
+
+Programs that run on Mono, such as most Unity games, or on .NET 9 and later, keep their objects outside every module.
+There the names in the program's source lead to a value, and they survive a restart without a pointer chain:
+
+```bash
+mat classes app Player                                       # loaded classes whose name contains Player
+mat symbols app Assembly-CSharp                              # the static fields of an assembly
+mat watch app 'Assembly-CSharp!World.player.health' -t i32
+```
+
+- `assembly!Class.field` is the address of a static field, also of one that a base class declares, as in `Singleton<World>`.
+- Each further `.name` is a field of the object or struct before it, and also finds a property such as `Health { get; set; }`.
+- `assembly!Class` alone is what every object of the class starts with.
+- Namespaces are part of the name, as in `Game.World`, nested classes are written `Outer+Inner`, and `.dll` is optional.
+- A module's own symbol wins if both have the name.
+
+Mat supports every Mono from Unity 5 on, and Wine's and the desktop one except on 32-bit Linux.
+It does not support Unity's IL2CPP, .NET Framework, .NET 8 and earlier, native AOT, and single files built with .NET 9.
+A class has no static fields in memory before the program first uses it, and those marked `[ThreadStatic]` are left out.
+
 ## Dumps
 
 `mat dump` saves every readable region, and `@` in front of the file makes it a target:
@@ -135,7 +156,8 @@ Every printed signature was checked to match once and lead back to the address.
 | --- | --- |
 | `mat maps <target>` | Readable regions with permissions |
 | `mat modules <target>` | Loaded modules with base and size |
-| `mat symbols <target> <module>` | Functions and variables the module exports |
+| `mat symbols <target> <module>` | Functions and variables the module exports, or the static fields of a Mono or .NET assembly |
+| `mat classes <target> [name]` | Classes that a Mono or .NET program has loaded, or only those whose name contains `name` |
 | `mat ps [name]` | Processes with their command lines, or only those `name` matches |
 | `mat read <target> <addr>` | Hex dump (`??` where unreadable), or values with `-t` |
 | `mat inspect <target> <addr>...` | Each pointer-sized slot as its likely pointer, C++ object, floats, integers or text, with several addresses side by side and `*` where they differ |
@@ -219,6 +241,7 @@ Use integers for `bool` and enums, since they aren't valid for every byte patter
 | Find patterns, struct fields or pointers once | `find`, `find_fields`, `refs` |
 | Find pointer chains | `ChainSearch` |
 | Name the class of a C++ object | `class_name` |
+| List the classes of a Mono or .NET program | `classes` |
 | Make a signature for code | `signatures` |
 | Change code and change it back | `Patch` |
 

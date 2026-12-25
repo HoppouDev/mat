@@ -754,13 +754,13 @@ fn list_symbols(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     let part = optional_text(args, "name")?.unwrap_or_default();
     let target = open(allow, args)?;
     let map = target.map()?;
-    let module = map.module(text(args, "module")?)?;
-    let mut found = mat::symbols(&target, module)?;
+    let module = text(args, "module")?;
+    let mut found = mat::symbols(&target, &map, module)?;
     found.retain(|s| s.name.contains(part));
     let rows: Vec<Json> = (found.iter().skip(offset).take(limit))
         .map(|s| json!({"address": s.at, "name": s.name}))
         .collect();
-    Ok(json!({"module": module.name(), "total": found.len(), "symbols": rows}))
+    Ok(json!({"module": module, "total": found.len(), "symbols": rows}))
 }
 
 /// Lists readable regions.

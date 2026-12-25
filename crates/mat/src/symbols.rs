@@ -1,7 +1,8 @@
 //! Names that a loaded image exports, read from its tables in memory.
 
 use crate::image::{self, ElfFields, part, u16_at, u32_at};
-use crate::{Addr, Error, Memory, Module, Result, Width};
+use crate::managed::Place;
+use crate::{Addr, Error, Map, Memory, Module, Result, Width};
 
 /// Offset of the count of data directories in the PE header, for 32-bit and 64-bit images.
 ///
@@ -31,39 +32,95 @@ pub struct Symbol {
     pub at: Addr,
 }
 
-/// Returns the functions and variables `module` exports by name, by address.
+/// Returns the functions and variables that the module `name` exports, or the static fields of the assembly `name`, by address.
 ///
-/// Those a Windows module forwards to another one are left out, and a file that is only mapped as data has none.
+/// Those a Windows module forwards to another one are left out.
+/// An assembly is one that a Mono or .NET program has loaded, and only fields of classes it has used are in memory.
 ///
 /// # Errors
 ///
-/// Returns a fatal error when the target is out of reach.
-pub fn symbols(mem: &impl Memory, module: &Module) -> Result<Vec<Symbol>> {
+/// Returns [`Error::NoModule`] or [`Error::AmbiguousModule`] unless there is exactly one, [`Error::Invalid`] when the program's runtime can't be read, or a fatal error when the target is out of reach.
+pub fn symbols(mem: &impl Memory, map: &Map, name: &str) -> Result<Vec<Symbol>> {
     let mut found = Vec::new();
-    each_export(mem, module, |name, at| {
-        let name = String::from_utf8_lossy(name).into_owned();
-        found.push(Symbol { name, at });
-    })?;
+    let module = map.module(name);
+    if let Ok(module) = &module {
+        each_export(mem, module, |name, at| {
+            let name = String::from_utf8_lossy(name).into_owned();
+            found.push(Symbol { name, at });
+        })?;
+    }
+    let managed = match map.managed(mem) {
+        // A native module does not care about the runtime.
+        Err(Error::Invalid(_)) if !found.is_empty() => None,
+        managed => managed?,
+    };
+    let fields = match &managed {
+        Some(managed) => managed.statics(mem, name)?,
+        None => None,
+    };
+    // A name that is neither a module nor an assembly gives the error about the module.
+    if fields.is_none() {
+        module?;
+    }
+    found.extend(fields.into_iter().flatten().filter_map(|(name, field)| {
+        let Place::Static(Some(at)) = field.place else {
+            return None;
+        };
+        Some(Symbol { name, at })
+    }));
     found.sort_by(|a, b| (a.at, &a.name).cmp(&(b.at, &b.name)));
     Ok(found)
 }
 
-/// Returns where the symbol `name` of `module` is.
-pub(crate) fn find_symbol(mem: &impl Memory, module: &Module, name: &str) -> Result<Addr> {
-    let mut found = None;
-    each_export(mem, module, |n, at| {
-        if n == name.as_bytes() {
-            found.get_or_insert(at);
+/// Returns where the symbol `name` of a module is, or what `name` leads to in an assembly.
+///
+/// Each pointer that is read on the way is added to `reads`.
+pub(crate) fn find_symbol(
+    mem: &impl Memory,
+    map: &Map,
+    module: &str,
+    name: &str,
+    reads: &mut Vec<Addr>,
+) -> Result<Addr> {
+    let loaded = map.module(module);
+    let (mut found, mut has_exports) = (None, false);
+    if let Ok(module) = &loaded {
+        each_export(mem, module, |n, at| {
+            has_exports = true;
+            if n == name.as_bytes() {
+                found.get_or_insert(at);
+            }
+        })?;
+    }
+    if let Some(at) = found {
+        return Ok(at);
+    }
+    let managed = match map.managed(mem) {
+        // A native module does not care about the runtime.
+        Err(Error::Invalid(_)) if has_exports => None,
+        managed => managed?,
+    };
+    if let Some(managed) = managed {
+        if let Some(at) = managed.follow(mem, module, name, reads)? {
+            return Ok(at);
         }
-    })?;
-    found.ok_or_else(|| Error::NoSymbol {
-        module: module.name().into_owned(),
+        if managed.has(module) {
+            return Err(no_symbol(module, name));
+        }
+    }
+    let module = loaded?.name().into_owned();
+    Err(no_symbol(&module, name))
+}
+
+fn no_symbol(module: &str, name: &str) -> Error {
+    Error::NoSymbol {
+        module: module.to_owned(),
         name: name.to_owned(),
-    })
+    }
 }
 
 /// Calls `found` with the name and address of each export of `module`, and with none when its tables make no sense.
-fn each_export(
+pub(crate) fn each_export(
     mem: &impl Memory,
     module: &Module,
     mut found: impl FnMut(&[u8], Addr),
@@ -308,7 +365,7 @@ mod tests {
 
     fn names(mem: &Fixture) -> Vec<(String, u64)> {
         let map = mem.map().unwrap();
-        let found = symbols(mem, &map.modules()[0]).unwrap();
+        let found = symbols(mem, &map, &map.modules()[0].name()).unwrap();
         let offset = |s: Symbol| (s.name, s.at - Addr::new(BASE));
         found.into_iter().map(offset).collect()
     }
@@ -388,10 +445,10 @@ mod tests {
         let expected = [("run".to_owned(), 0x1010), ("count".to_owned(), 0x1800)];
         assert_eq!(names(&mem), expected);
         let map = mem.map().unwrap();
-        let module = &map.modules()[0];
-        let run = find_symbol(&mem, module, "run").unwrap();
+        let find = |name| find_symbol(&mem, &map, "libapp.so", name, &mut Vec::new());
+        let run = find("run").unwrap();
         assert_eq!(run, Addr::new(BASE + 0x1010));
-        let missing = find_symbol(&mem, module, "old").unwrap_err();
+        let missing = find("old").unwrap_err();
         assert_eq!(missing.to_string(), "no symbol old in libapp.so");
     }
 

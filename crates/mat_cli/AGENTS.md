@@ -13,13 +13,14 @@ Every command that only reads takes a dump, while `write` and `watch` refuse one
 Linux matches the command name, the executable's file name and `argv[0]`'s file name, and a name that matches several processes is an error listing their pids.
 A process that has exited does not count, even while its parent has not collected it yet.
 Windows matches the executable's file name.
-Wherever an address is taken, it is an address expression such as `0x7f00`, `module.dll+0x10`, `module.dll!name` or `[[module.dll+0x10]+0x8]+0x48`.
+Wherever an address is taken, it is an address expression such as `0x7f00`, `module.dll+0x10`, `module.dll!name`, `assembly!Class.field.field` or `[[module.dll+0x10]+0x8]+0x48`.
 
 | Subcommand | What it does |
 | --- | --- |
 | `mat maps <target>` | List the readable regions with `rwx` permissions |
 | `mat modules <target>` | List loaded modules with base address and size |
-| `mat symbols <target> <module>` | List the functions and variables a module exports, by address |
+| `mat symbols <target> <module>` | List the functions and variables a module exports, or an assembly's static fields, by address |
+| `mat classes <target> [name]` | List the classes a Mono or .NET program has loaded as `assembly!name` with the size of an object, or only those whose name contains `name` in any case |
 | `mat ps [name]` | List processes (pid, name, command line), or only those `name` matches as a `<target>` would |
 | `mat read <target> <addr>` | Hex-dump `-n` bytes (default 64) with `??` for unreadable ones, or print `-n` values of `--type` |
 | `mat inspect <target> <addr>...` | Guess what each pointer-sized slot of `-n` bytes (default `0x100`) holds: a pointer (`-> module+offset`), a C++ object with its class, floats, integers or text, where several addresses are shown side by side and `*` marks slots that differ |

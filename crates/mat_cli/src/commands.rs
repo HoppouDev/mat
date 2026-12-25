@@ -15,9 +15,9 @@ use mat::{
 use serde_json::{Value as Json, json};
 
 use crate::args::{
-    Cli, CompletionsArgs, DisasmArgs, DumpArgs, FilterCmd, FindArgs, InspectArgs, MakesigArgs,
-    OffsetArgs, PsArgs, PtrscanArgs, ReadArgs, RefsArgs, ResolveArgs, ScanCmd, SessionArgs,
-    SigArgs, SymbolsArgs, Target, TargetArgs, WatchArgs, WriteArgs, shell_word,
+    ClassesArgs, Cli, CompletionsArgs, DisasmArgs, DumpArgs, FilterCmd, FindArgs, InspectArgs,
+    MakesigArgs, OffsetArgs, PsArgs, PtrscanArgs, ReadArgs, RefsArgs, ResolveArgs, ScanCmd,
+    SessionArgs, SigArgs, SymbolsArgs, Target, TargetArgs, WatchArgs, WriteArgs, shell_word,
 };
 use crate::files::{Readers, is_device, open_private, replace};
 use crate::output::{SHOW, hex_bytes, hexdump, joined, outln, print_json, report, with_progress};
@@ -124,7 +124,7 @@ pub(crate) fn modules(ctx: &Ctx, a: &TargetArgs) -> anyhow::Result<()> {
 pub(crate) fn symbols(ctx: &Ctx, a: &SymbolsArgs) -> anyhow::Result<()> {
     let target = ctx.open(&a.target)?;
     let map = target.map()?;
-    let found = mat::symbols(&target, map.module(&a.module)?)?;
+    let found = mat::symbols(&target, &map, &a.module)?;
     if ctx.json() {
         let rows: Vec<Json> = (found.iter())
             .map(|s| json!({"address": s.at, "name": s.name}))
@@ -136,6 +136,26 @@ pub(crate) fn symbols(ctx: &Ctx, a: &SymbolsArgs) -> anyhow::Result<()> {
         outln!("{:#014x}  {}", s.at, s.name);
     }
     tracing::info!("{} symbols", found.len());
+    Ok(())
+}
+
+/// Lists the classes that a Mono or .NET program has loaded.
+pub(crate) fn classes(ctx: &Ctx, a: &ClassesArgs) -> anyhow::Result<()> {
+    let target = ctx.open(&a.target)?;
+    let mut found = mat::classes(&target, &target.map()?)?;
+    let part = a.name.as_deref().unwrap_or_default().to_lowercase();
+    found.retain(|c| c.name.to_lowercase().contains(&part));
+    if ctx.json() {
+        let rows: Vec<Json> = (found.iter())
+            .map(|c| json!({"assembly": c.assembly, "name": c.name, "size": c.size}))
+            .collect();
+        print_json(&json!(rows));
+        return Ok(());
+    }
+    for c in &found {
+        outln!("{:>8}  {}!{}", c.size, c.assembly, c.name);
+    }
+    tracing::info!("{} classes", found.len());
     Ok(())
 }
 

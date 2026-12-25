@@ -234,7 +234,7 @@ fn itanium_class(mem: &impl Memory, map: &Map, info: Addr) -> Result<Option<Stri
 }
 
 /// Turns a read of something that may not be there into an option.
-fn present<T>(read: Result<T>) -> Result<Option<T>> {
+pub(crate) fn present<T>(read: Result<T>) -> Result<Option<T>> {
     match read {
         Ok(value) => Ok(Some(value)),
         Err(Error::Unreadable { .. }) => Ok(None),

@@ -3,7 +3,9 @@
 use std::borrow::Cow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
+use crate::managed::Managed;
 use crate::{Addr, Error, Expr, Memory, Result, Width, image};
 
 /// What backs a region's pages.
@@ -122,6 +124,8 @@ pub(crate) fn base_name(s: &str) -> &str {
 pub struct Map {
     regions: Vec<Region>,
     modules: Vec<Module>,
+    /// The Mono or .NET runtime, once something asked for it.
+    managed: OnceLock<Option<Arc<Managed>>>,
 }
 
 impl Map {
@@ -129,7 +133,22 @@ impl Map {
     pub(crate) fn of(mem: &impl Memory) -> Result<Self> {
         let regions = mem.regions()?;
         let modules = find_modules(mem, &regions)?;
-        Ok(Map { regions, modules })
+        Ok(Map {
+            regions,
+            modules,
+            managed: OnceLock::new(),
+        })
+    }
+
+    /// Returns the runtime of a Mono or .NET program, which is looked for once.
+    ///
+    /// Returns [`Error::Invalid`] when it can't be read, and looks again the next time.
+    pub(crate) fn managed(&self, mem: &impl Memory) -> Result<Option<Arc<Managed>>> {
+        if let Some(managed) = self.managed.get() {
+            return Ok(managed.clone());
+        }
+        let found = Managed::find(mem, self)?.map(Arc::new);
+        Ok(self.managed.get_or_init(|| found).clone())
     }
 
     /// Returns every region, by address.

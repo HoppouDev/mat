@@ -98,7 +98,7 @@ impl Expr {
         Ok(match self {
             Expr::Num(n) => Addr::new(*n),
             Expr::Module(name) => map.module(name)?.base,
-            Expr::Symbol { module, name } => find_symbol(mem, map.module(module)?, name)?,
+            Expr::Symbol { module, name } => find_symbol(mem, map, module, name, path)?,
             Expr::Deref(e) => {
                 let at = e.eval(mem, map, path)?;
                 path.push(at);
