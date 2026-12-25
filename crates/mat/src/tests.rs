@@ -655,6 +655,98 @@ fn mapped_data_file_is_not_a_module() {
     assert!(!mods.is_empty());
 }
 
+/// Bytes the image of [`pe_file`] spans once loaded.
+const PE_IMAGE_LEN: usize = 0x8000;
+
+/// The headers of a PE file two pages long, with one code section that is loaded at 0x1000.
+fn pe_file() -> Vec<u8> {
+    let mut b = vec![0u8; 0x200];
+    let mut put = |at: usize, bytes: &[u8]| b[at..at + bytes.len()].copy_from_slice(bytes);
+    let word = |v: usize| (v as u32).to_le_bytes();
+    put(0, b"MZ");
+    put(0x3c, &word(0x80));
+    put(0x80, b"PE\0\0");
+    // One section, and an optional header of 0xf0 bytes before the section table.
+    put(0x86, &[1, 0]);
+    put(0x94, &[0xf0, 0]);
+    put(0xd0, &word(PE_IMAGE_LEN));
+    let section = 0x80 + 0x18 + 0xf0;
+    // Its address once loaded, its length and offset in the file, and the flag for code.
+    for (at, v) in [(12, 0x1000), (16, 0x1c00), (20, 0x400), (36, 0x2000_0000)] {
+        put(section + at, &word(v));
+    }
+    b
+}
+
+#[test]
+fn a_module_is_where_its_image_is_loaded_and_not_where_its_file_is_mapped() {
+    let p = me();
+    let (first, second) = (three_pages(), three_pages());
+    let (copy, image) = (first.min(second), first.max(second));
+    // The loaded image repeats the header where its code section starts, as managed runtimes map it.
+    for at in [copy, image, image + 0x1000] {
+        p.write_bytes(at, &pe_file()).unwrap();
+    }
+    let path = PathBuf::from("/x/module.dll");
+    let part = |start, end, executable| Region {
+        executable,
+        path: Some(path.clone()),
+        ..Region {
+            start,
+            end,
+            ..three_page_region(start)
+        }
+    };
+    let as_data = part(copy, copy + 0x2000, false);
+    let loaded = [
+        part(image, image + 0x1000, false),
+        part(image + 0x1000, image + 0x3000, true),
+    ];
+    let found = |regions: &[Region]| -> Vec<_> {
+        let mods = p.modules_in(regions).unwrap();
+        mods.iter().map(|md| (md.base, md.end)).collect()
+    };
+    let whole = [(image, image + PE_IMAGE_LEN)];
+    assert_eq!(found(&loaded), whole);
+    assert_eq!(
+        found(&[std::slice::from_ref(&as_data), &loaded].concat()),
+        whole
+    );
+    // Wine and managed runtimes also load code into memory without a file.
+    let mut anonymous = loaded;
+    anonymous[1].path = None;
+    assert_eq!(found(&anonymous), whole);
+    // A file that is only mapped as data must not cover the memory after it.
+    assert_eq!(found(&[as_data]), [(copy, copy + 0x2000)]);
+    unmap_pages(first, 3 * 4096);
+    unmap_pages(second, 3 * 4096);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn mapping_a_library_as_data_does_not_move_its_module() {
+    use nix::sys::mman::{MapFlags, ProtFlags, mmap};
+    use std::num::NonZeroUsize;
+    let p = me();
+    let library = p.modules().unwrap().into_iter().find(|md| {
+        let is_library = md.name().contains(".so") && md.path.exists();
+        is_library && !md.name().starts_with("ld")
+    });
+    let library = library.expect("the test binary links libc");
+    let file = File::open(&library.path).unwrap();
+    let len = NonZeroUsize::new(file.metadata().unwrap().len() as usize).unwrap();
+    // Below the loaded library, where the lowest mapping used to count.
+    let below = NonZeroUsize::new((library.base - (1 << 32)) & !(PAGE - 1));
+    let (prot, flags) = (ProtFlags::PROT_READ, MapFlags::MAP_PRIVATE);
+    // SAFETY: A new private read-only mapping that no Rust reference points into.
+    let copy = unsafe { mmap(below, len, prot, flags, &file, 0).unwrap() }.as_ptr() as usize;
+    let mods = p.modules().unwrap();
+    unmap_pages(copy, len.get());
+    assert!(copy < library.base);
+    assert_eq!(*find_module(&mods, &library.name()).unwrap(), library);
+    assert_eq!(module_offset(&mods, copy), None);
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn anonymous_mapping_after_a_module_is_not_part_of_it() {

@@ -102,10 +102,12 @@ Long-running readers use `resolve_cached`, which loads the module list on first 
 ## Modules and pointer chains
 
 Only mapped files that start with an ELF or PE header count as modules, and data files such as fonts or Wine memfds do not.
-A module's range starts at its first mapping in `/proc/<pid>/maps` (on Windows, its first region whose `GetMappedFileNameW` name it has).
+A module starts at the region that begins with its header.
+A program may also map an image's file as data, as managed runtimes, debuggers and backtraces do, so `image.rs` tells the two apart: a loaded image has executable memory where its header puts a code section, and one without code is not in memory as one region that covers the whole file.
+Each path gives one module, the loaded image if there is one.
 For PE images, such as Windows DLLs under Wine, the end is base + `SizeOfImage` from the in-memory PE header, because Wine maps most sections as anonymous memory.
-For 64-bit ELF the end is the highest `p_vaddr + p_memsz` of its `PT_LOAD` segments, which covers `.bss`.
-32-bit ELF keeps its file-backed span.
+For ELF the end is the highest `p_vaddr + p_memsz` of its `PT_LOAD` segments, which covers `.bss`.
+A file that is only mapped as data ends where that mapping does.
 Neighbouring anonymous mappings are never counted as part of a module, since they may be heap.
 Addresses are `Expr` values: numbers, module names, `+`/`-`, and `[x]` to read the pointer at `x`, so `[[m.dll+0x10]+0x8]+0x48` is a pointer chain (`Expr::chain` builds one from a start and offsets).
 A `+` or `-` ends a module name only when a number or `[` follows it, so names such as `libstdc++.so.6` work.

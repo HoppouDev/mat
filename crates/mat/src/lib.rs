@@ -105,9 +105,9 @@ impl Region {
 pub struct Module {
     /// The mapped file.
     pub path: PathBuf,
-    /// The address of its first mapping.
+    /// The address of its header, which offsets count from.
     pub base: usize,
-    /// The address one past its image, sized from its own header.
+    /// The address one past its image, sized from its own header, or past the mapping of a file that is only mapped as data.
     pub end: usize,
 }
 
@@ -580,38 +580,45 @@ impl Process {
         self.write_bytes(addr, bytemuck::bytes_of(value))
     }
 
-    /// Returns the loaded ELF and PE images, sized from their own headers.
+    /// Returns the ELF and PE images by address, sized from their own headers.
+    ///
+    /// A file that is loaded and also mapped as data counts once, where it is loaded.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Denied`] or [`Error::Gone`] when the process is out of reach.
     pub fn modules(&self) -> Result<Vec<Module>> {
-        let mut mods: Vec<Module> = Vec::new();
-        for r in self.regions()? {
-            if let Some(path) = r.path {
-                match mods.iter_mut().find(|md| md.path == path) {
-                    Some(md) => md.end = md.end.max(r.end),
-                    None => mods.push(Module {
-                        path,
-                        base: r.start,
-                        end: r.end,
-                    }),
-                }
-            }
-        }
-        // Data files such as fonts and Wine memfds can be mapped far apart and would span heap.
-        let mut images = Vec::with_capacity(mods.len());
-        for mut md in mods {
-            if let Some(size) = image::pe_image_size(self, md.base)? {
-                md.end = md.base + size;
-            } else if !image::is_elf(self, md.base)? {
+        self.modules_in(&self.regions()?)
+    }
+
+    /// Returns the images in `regions`, as [`Process::modules`] does.
+    fn modules_in(&self, regions: &[Region]) -> Result<Vec<Module>> {
+        // One module per path, and whether it is loaded.
+        let mut found: Vec<(Module, bool)> = Vec::new();
+        for r in regions {
+            let Some(path) = &r.path else { continue };
+            let known = found.iter_mut().find(|(md, _)| md.path == *path);
+            // Managed runtimes map the header a second time inside the loaded image.
+            if matches!(known, Some((_, true))) {
                 continue;
-            } else if let Some(end) = image::elf_image_end(self, md.base)? {
-                md.end = end;
             }
-            images.push(md);
+            let Some(image) = image::at(self, regions, r)? else {
+                continue;
+            };
+            let md = Module {
+                path: path.clone(),
+                base: r.start,
+                end: image.end,
+            };
+            match known {
+                Some(copy) if image.is_loaded => *copy = (md, true),
+                Some(_) => {}
+                None => found.push((md, image.is_loaded)),
+            }
         }
-        Ok(images)
+        let mut mods: Vec<Module> = found.into_iter().map(|(md, _)| md).collect();
+        mods.sort_by_key(|md| md.base);
+        Ok(mods)
     }
 
     /// Evaluates `expr` and returns every address it read a pointer from, then the result.
