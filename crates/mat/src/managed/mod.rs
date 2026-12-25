@@ -11,9 +11,12 @@ mod metadata;
 #[cfg(feature = "disasm")]
 mod mono;
 mod net;
+mod object;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
+
+pub(crate) use object::Target;
 
 use crate::symbols::each_export;
 use crate::types::present;
@@ -97,7 +100,9 @@ pub struct Class {
     pub assembly: String,
     /// Its name with the namespace, and with the class it is nested in, such as `Game.Outer+Inner`.
     pub name: String,
-    /// The bytes one object takes, without the items of an array or the text of a string.
+    /// The bytes one object takes from its address on, without the items of an array or the text of a string.
+    ///
+    /// It is zero while the runtime has not worked it out, as Mono does when it first needs it.
     pub size: u64,
 }
 
@@ -134,6 +139,8 @@ macro_rules! on {
         }
     };
 }
+
+use on;
 
 /// The modules that may hold a runtime: those named like one, and the main program, which can contain it.
 fn candidates<'m>(mem: &impl Memory, map: &'m Map) -> Vec<&'m Module> {
@@ -457,7 +464,7 @@ pub fn classes(mem: &impl Memory, map: &Map) -> Result<Vec<Class>> {
 mod tests {
     use super::fixture::{HEAP, Program, Version, program, programs};
     use super::*;
-    use crate::{Expr, symbols};
+    use crate::{Expr, inspect, symbols};
 
     fn resolve(p: &Program, address: &str) -> Result<crate::Resolved> {
         address.parse::<Expr>()?.resolve(&p.mem, &p.mem.map()?)
@@ -482,6 +489,7 @@ mod tests {
                 "Assembly-Game!Game.Singleton`1",
                 "Assembly-Game!Game.Unused",
                 "Assembly-Game!Game.World",
+                "corlib!System.Int32",
                 "corlib!System.Object",
                 "corlib!System.String",
                 "corlib!System.Vec",
@@ -490,7 +498,7 @@ mod tests {
             expected.retain(|n| !p.version.is_net() || !n.contains("Unused"));
             assert_eq!(names, expected, "{}", label(&p));
             let size = found.iter().find(|c| c.name == "Game.Player").unwrap().size;
-            assert!(size >= 40, "{}: {size}", label(&p));
+            assert!(size >= 36, "{}: {size}", label(&p));
         }
     }
 
@@ -641,6 +649,92 @@ mod tests {
         }
     }
 
+    /// Returns each row's name and what its first slot holds, with addresses left out.
+    fn rows(p: &Program, at: &[u64], len: usize) -> Vec<(String, String)> {
+        let map = p.mem.map().expect("the fixture is readable");
+        let at: Vec<Addr> = at.iter().copied().map(Addr::new).collect();
+        let rows = inspect(&p.mem, &map, &at, len).expect("the fixture is readable");
+        let shown = |r: crate::Row| {
+            let text = r.cells[0].describe(&map);
+            let words = text.split(' ').filter(|w| !w.starts_with("0x"));
+            (
+                r.name.unwrap_or_default(),
+                words.collect::<Vec<_>>().join(" "),
+            )
+        };
+        rows.into_iter().map(shown).collect()
+    }
+
+    #[test]
+    fn an_object_is_shown_by_its_fields() {
+        for mut p in programs() {
+            let mut found = rows(&p, &[p.alice], 0x100);
+            let start = found.remove(0);
+            assert_eq!(start.1, "-> (vtable of Game.Player)", "{}", label(&p));
+            found.sort();
+            let expected = [
+                ("Auto", "i32 31"),
+                ("alive", "bool true"),
+                ("health", "i32 100"),
+                ("items", "-> (System.Int32[])"),
+                ("letter", "\"Q\""),
+                ("mode", "u8 5"),
+                ("name", "-> \"Alice\""),
+                ("next", "-> (Game.Entity)"),
+                ("pos.x", "f32 12.5"),
+                ("pos.y", "f32 -3"),
+            ];
+            let expected = expected.map(|(name, value)| (name.to_owned(), value.to_owned()));
+            assert_eq!(found, expected, "{}", label(&p));
+            // Only whole fields within the length are shown.
+            let header = p.header() as usize + 1;
+            assert_eq!(rows(&p, &[p.alice], header).len(), 1);
+            assert_eq!(rows(&p, &[p.bob], 0x100)[2].1, "null");
+            // Objects of different classes have no fields in common to compare by, and other memory has none.
+            assert_eq!(rows(&p, &[p.alice, p.bob], 0x20)[0].0, "");
+            assert!(
+                rows(&p, &[p.alice + p.p], 0x20)
+                    .iter()
+                    .all(|r| r.0.is_empty())
+            );
+            // A reference is not trusted to lead to an object.
+            let next = p.field(p.alice, "next");
+            p.ptr(next, HEAP + 4);
+            let found = rows(&p, &[p.alice], 0x100);
+            assert_eq!(found.iter().find(|r| r.0 == "next").unwrap().1, "->");
+        }
+    }
+
+    #[test]
+    fn strings_and_arrays_show_what_they_hold() {
+        for mut p in programs() {
+            let own = |found: Vec<(String, String)>| {
+                let own = found.into_iter().skip(1);
+                own.map(|(name, value)| format!("{name} {value}"))
+                    .collect::<Vec<_>>()
+            };
+            let long = p.string(&"0123456789".repeat(10));
+            let found = own(rows(&p, &[long], 0x100));
+            let expected = format!("text {:?}", &"0123456789".repeat(7)[..64]);
+            assert_eq!(found, ["length i32 100", &expected], "{}", label(&p));
+            let empty = p.string("");
+            assert_eq!(own(rows(&p, &[empty], 0x100)), ["length i32 0"]);
+            // Two are compared as far as the shorter one goes.
+            let (many, few) = (p.numbers(&[7, 8, 9]), p.numbers(&[1, 2]));
+            let found = own(rows(&p, &[many, few], 0x100));
+            assert_eq!(
+                found,
+                ["length i32 3", "[0] i32 7", "[1] i32 8"],
+                "{}",
+                label(&p)
+            );
+            // A length that makes no sense reads no further than asked.
+            let len = few + p.header() + if p.version.is_net() { 0 } else { p.p };
+            p.int(len, u32::MAX);
+            assert!(rows(&p, &[few], 0x40).len() <= 16);
+        }
+    }
+
     #[test]
     fn a_runtime_that_cannot_be_read_is_an_error_only_for_managed_names() {
         let mut p = program(Version::Net11, Width::W64);
@@ -675,6 +769,7 @@ mod tests {
                 let _ = classes(&p.mem, &map);
                 let _ = symbols(&p.mem, &map, "Assembly-Game");
                 let _ = resolve(&p, "Assembly-Game!Game.World.player.next.pos.x");
+                let _ = inspect(&p.mem, &map, &[Addr::new(p.alice)], 0x100);
                 p.mem.put(at, &was);
             }
         };

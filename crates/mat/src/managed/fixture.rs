@@ -52,20 +52,21 @@ const F32: Type = Type::Plain(0x0c);
 
 const STRING: usize = 1;
 const VEC: usize = 2;
+const INT: usize = 3;
 /// The classes before this one belong to the core library.
-const OWN: usize = 3;
-const MODE: usize = 3;
-const ENTITY: usize = 4;
-const PLAYER: usize = 5;
-const NESTED: usize = 6;
-const GENERIC: usize = 7;
-const MADE: usize = 8;
-const WORLD: usize = 9;
+const OWN: usize = 4;
+const MODE: usize = 4;
+const ENTITY: usize = 5;
+const PLAYER: usize = 6;
+const NESTED: usize = 7;
+const GENERIC: usize = 8;
+const MADE: usize = 9;
+const WORLD: usize = 10;
 /// Not used by the program yet.
-const UNUSED: usize = 10;
-const NUMBERS: usize = 11;
+const UNUSED: usize = 11;
+const NUMBERS: usize = 12;
 
-const CLASSES: [ClassDef; 12] = [
+const CLASSES: [ClassDef; 13] = [
     ClassDef {
         space: "System",
         name: "Object",
@@ -83,6 +84,13 @@ const CLASSES: [ClassDef; 12] = [
         name: "Vec",
         is_struct: true,
         fields: &[("x", F32, 0), ("y", F32, 0)],
+        ..PLAIN
+    },
+    ClassDef {
+        space: "System",
+        name: "Int32",
+        is_struct: true,
+        fields: &[("m_value", I32, 0)],
         ..PLAIN
     },
     ClassDef {
@@ -161,6 +169,17 @@ const CLASSES: [ClassDef; 12] = [
 /// Returns the class itself, or the generic one it is made from.
 fn def(class: usize) -> &'static ClassDef {
     &CLASSES[CLASSES[class].generic.unwrap_or(class)]
+}
+
+/// Returns the element code of a class.
+fn element(class: usize) -> u8 {
+    match class {
+        STRING => 0x0e,
+        INT => 0x08,
+        NUMBERS => 0x1d,
+        class if def(class).is_struct => 0x11,
+        _ => 0x12,
+    }
 }
 
 /// Which runtime a program runs on.
@@ -601,9 +620,9 @@ impl Program {
             self.ptr(at + image - p, self.classes[outer]);
         }
         if class == NUMBERS {
-            self.ptr(at, self.classes[STRING]);
+            self.ptr(at, self.classes[INT]);
         }
-        let code = if d.is_struct { 0x11 } else { 0x12 };
+        let code = element(class);
         self.mem.put(at + ty + p + 2, &[code]);
         self.ptr(at + ty, at);
         self.int(at + len, 3);
@@ -753,7 +772,9 @@ impl Program {
         // Arrays of numbers have items of four bytes.
         let flags = if class == NUMBERS { 0x8008_0004 } else { 0 };
         self.int(at, flags);
-        self.int(at + 4, (2 * p + self.offsets(class).1) as u32);
+        // The size covers the lock before an object, its class and the length of an array.
+        let more = if class == NUMBERS { p } else { 0 };
+        self.int(at + 4, (2 * p + self.offsets(class).1 + more) as u32);
         let row = if class == NUMBERS {
             0
         } else {
@@ -769,8 +790,9 @@ impl Program {
         let shared = self.alloc(6 * p);
         self.ptr(at + 16 + 3 * p, shared);
         self.ptr(shared + 2 * p, at);
+        self.mem.put(shared + 4 * p, &[element(class)]);
         if class == NUMBERS {
-            self.ptr(at + 16 + 4 * p, self.classes[STRING]);
+            self.ptr(at + 16 + 4 * p, self.classes[INT]);
         }
 
         let (objects, numbers) = (self.alloc(0x40), self.alloc(0x40));
@@ -825,6 +847,7 @@ impl Program {
         let p = self.p;
         let (at, second) = (16, 16 + 4 * p);
         let is_new = self.version == Version::Net11;
+        let element = 4 * p;
         let (contract, more) = match is_new {
             false => ("1", String::new()),
             true => (
@@ -846,7 +869,7 @@ impl Program {
         format!(
             r#"{{"version":0,"contracts":{{"EcmaMetadata":{contract},"Loader":{contract},"Object":{contract},"RuntimeTypeSystem":{contract}}},
             "types":{{"MethodTable":{{"MTFlags":0,"BaseSize":[4,"uint32"],"MTFlags2":8,"ParentMethodTable":{at},"Module":{},"EEClassOrCanonMT":{},"PerInstInfo":{second}{class}}},
-            "EEClass":{{"MethodTable":{}{shared}}},
+            "EEClass":{{"MethodTable":{},"InternalCorElementType":{element}{shared}}},
             "String":{{"m_StringLength":{p},"m_FirstChar":{}}},
             "Module":{{"Assembly":{},"Base":{},"TypeRefToMethodTableMap":{},"TypeDefToMethodTableMap":{}}}{more}}},
             "globals":{{"AppDomain":[[1],"pointer"],"ObjectMethodTable":[[2],"pointer"],"StringMethodTable":[[3],"pointer"]}}}}"#,

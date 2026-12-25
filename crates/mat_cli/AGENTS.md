@@ -23,7 +23,7 @@ Wherever an address is taken, it is an address expression such as `0x7f00`, `mod
 | `mat classes <target> [name]` | List the classes a Mono or .NET program has loaded as `assembly!name` with the size of an object, or only those whose name contains `name` in any case |
 | `mat ps [name]` | List processes (pid, name, command line), or only those `name` matches as a `<target>` would |
 | `mat read <target> <addr>` | Hex-dump `-n` bytes (default 64) with `??` for unreadable ones, or print `-n` values of `--type` |
-| `mat inspect <target> <addr>...` | Guess what each pointer-sized slot of `-n` bytes (default `0x100`) holds: a pointer (`-> module+offset`), a C++ object with its class, floats, integers or text, where several addresses are shown side by side and `*` marks slots that differ |
+| `mat inspect <target> <addr>...` | Guess what each pointer-sized slot of `-n` bytes (default `0x100`) holds: a pointer (`-> module+offset`), a C++ object with its class, floats, integers or text, or for an object of a Mono or .NET program each field by its name, where several addresses are shown side by side and `*` marks slots that differ |
 | `mat disasm <target> <addr>` | Disassemble `-n` x86 instructions (default 20) with their bytes, labelling branch and data targets as `module+offset` |
 | `mat write <target> <addr> <value>` | Write one value of `--type` (default `f32`) and print the old and new value, refused unless the whole value is already mapped writable |
 | `mat dump <target> [-o file]` | Write every readable region to one file (default `dump.bin`) |

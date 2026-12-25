@@ -129,6 +129,8 @@ Mono needs the `disasm` feature.
 .NET 9 describes less, so its gaps are filled by the distance to a neighbour, and its list of assemblies is searched for.
 A description whose contracts have another version than 1 is refused, because its rules may differ.
 
+`object.rs` lists what an object holds, with structs flattened to names such as `pos.x`.
+
 Everything read from the target can be damaged or change meanwhile: bound each list, length and depth, and check that parts point back at each other.
 `Error::NoObject` means that a name is right but leads nowhere yet, such as past a null reference.
 The tests build one small program for each runtime and width (`managed/fixture.rs`), and every check runs on all of them.
@@ -136,6 +138,7 @@ The tests build one small program for each runtime and width (`managed/fixture.r
 ## Structs and classes
 
 `inspect` guesses what each pointer-sized slot holds, at one address or several side by side.
+For objects of one Mono or .NET class it has a row for each field instead, with its name and its known type.
 `class_name` follows an object's first pointer to the type information before its class's virtual functions, in the layout of Microsoft's compiler or that of GCC and Clang.
 Each pointer on the way must lie in a module and the name must be a class's, so that chance hits are rare.
 Names of templates stay mangled, since undecorating them would need another dependency.

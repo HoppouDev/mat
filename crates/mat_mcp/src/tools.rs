@@ -72,8 +72,8 @@ fn read_tools() -> Vec<Json> {
         ),
         tool(
             "list_symbols",
-            "List the functions and variables a module exports, by address. An address expression can use them as module.dll!name.",
-            &json!({"target": target(), "module": {"type": "string", "description": "The module's file name"},
+            "List the functions and variables a module exports, or the static fields of a Mono or .NET assembly such as Assembly-CSharp, by address. An address expression can use them as module.dll!name.",
+            &json!({"target": target(), "module": {"type": "string", "description": "The module's file name or the assembly's name"},
                    "name": {"type": "string", "description": "Only names that contain this"}, "offset": offset(), "limit": limit()}),
             &["target", "module"],
         ),
@@ -105,7 +105,7 @@ fn read_tools() -> Vec<Json> {
         ),
         tool(
             "inspect",
-            "Guess what each pointer-sized slot at an address holds (pointer, C++ object, floats, integers or text), to explore a struct. Several addresses are compared side by side, where same tells whether all hold the same bytes.",
+            "Show the fields of an object of a Mono or .NET program by name, or guess what each pointer-sized slot at an address holds (pointer, C++ object, floats, integers or text), to explore a struct. Several addresses are compared side by side, where same tells whether all hold the same bytes.",
             &json!({"target": target(), "address": addr(), "addresses": {"type": "array", "items": addr(), "description": "Several addresses to compare, instead of address"},
                    "length": {"type": "integer", "description": format!("Bytes at each address, default {READ_DEFAULT}, at most {READ_CAP} in all")}}),
             &["target"],
@@ -748,7 +748,7 @@ fn list_modules(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     Ok(json!({"ptr_size": ptr_size, "total": total, "modules": rows}))
 }
 
-/// Lists what a module exports.
+/// Lists what a module exports or the static fields of an assembly.
 fn list_symbols(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
     let part = optional_text(args, "name")?.unwrap_or_default();
@@ -856,10 +856,20 @@ fn inspect(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
         };
         json!({"bytes": bytes, "guess": c.describe(&map)})
     };
-    let rows: Vec<Json> = (mat::inspect(&target, &map, &at, len)?.iter())
+    let rows = mat::inspect(&target, &map, &at, len)?;
+    // The text of strings comes from elsewhere, so it is not part of the bytes asked for.
+    let texts = rows
+        .iter()
+        .flat_map(|row| &row.cells)
+        .map(|c| match &c.guess {
+            Guess::String { text, .. } => 2 * text.encode_utf16().count(),
+            _ => 0,
+        });
+    capped(at.len() * len + texts.sum::<usize>())?;
+    let rows: Vec<Json> = (rows.iter())
         .map(|row| {
             let slots: Vec<Json> = row.cells.iter().map(slot).collect();
-            json!({"offset": row.offset, "same": row.is_same(), "slots": slots})
+            json!({"offset": row.offset, "name": row.name, "same": row.is_same(), "slots": slots})
         })
         .collect();
     Ok(json!({"addresses": at, "rows": rows}))

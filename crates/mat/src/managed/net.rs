@@ -7,7 +7,8 @@ use std::collections::HashMap;
 
 use super::descriptor::Descriptor;
 use super::metadata::{Metadata, StructType};
-use super::{Field, Kind, Place, source_name};
+use super::object::Items;
+use super::{DEPTH_MAX, Field, Kind, Place, source_name};
 use crate::image::{part, u32_at};
 use crate::{Addr, Memory, Result};
 
@@ -32,6 +33,14 @@ const IN_IMAGE: u64 = 1 << 26;
 /// The bits of its offset, of which the highest values have a special meaning.
 const FIELD_OFFSET: u64 = (1 << 27) - 1;
 const FIELD_OFFSET_MAX: u64 = 0x7ff_ff00;
+/// Bits of a class's first flags: whether its objects have items, their size, and which of two kinds of arrays it is.
+const HAS_ITEMS: u32 = 1 << 31;
+const ITEM_SIZE: u32 = 0xffff;
+const KIND: u32 = 0x000e_0000;
+const ARRAY: u32 = 0x0008_0000;
+const LIST: u32 = 0x000a_0000;
+/// The element code of a struct.
+const STRUCT: u8 = 0x11;
 /// The bit of a class's second flags that says it has static fields.
 const HAS_STATICS: u64 = 0x2;
 
@@ -40,6 +49,8 @@ const HAS_STATICS: u64 = 0x2;
 struct Layout {
     /// The size of a pointer.
     p: u64,
+    /// The first flags, which hold the size of an array's items.
+    items: u64,
     base_size: u64,
     flags: u64,
     /// The class's shared part, or the class that has it.
@@ -48,8 +59,12 @@ struct Layout {
     parent: u64,
     /// The data that changes while the program runs, which static data comes before.
     auxiliary: u64,
+    /// The classes a generic class is made for, or that of an array's items.
+    arguments: u64,
     /// The class that a shared part belongs to.
     shared_class: u64,
+    /// The element code of the class.
+    element: u64,
     fields: u64,
     module_assembly: u64,
     module_image: u64,
@@ -64,13 +79,16 @@ impl Layout {
         let shared_class = d.offset("EEClass", "MethodTable")?;
         Some(Layout {
             p,
+            items: class("MTFlags")?,
             base_size: class("BaseSize")?,
             flags: class("MTFlags2")?,
             shared: class("EEClassOrCanonMT")?,
             module: class("Module")?,
             parent: class("ParentMethodTable")?,
             auxiliary: class("AuxiliaryData").or_else(|| Some(class("Module")? + p))?,
+            arguments: class("PerInstInfo")?,
             shared_class,
+            element: d.offset("EEClass", "InternalCorElementType")?,
             fields: d
                 .offset("EEClass", "FieldDescList")
                 .unwrap_or(shared_class + p),
@@ -87,6 +105,8 @@ impl Layout {
 pub(super) struct Net {
     layout: Layout,
     modules: HashMap<Addr, Metadata>,
+    /// The class of strings.
+    string: Addr,
 }
 
 impl Net {
@@ -98,13 +118,17 @@ impl Net {
         let Some(layout) = Layout::of(&d, mem.width().bytes() as u64) else {
             return Ok(None);
         };
-        let (Some(domain), Some(object)) = (d.global("AppDomain"), d.global("ObjectMethodTable"))
-        else {
+        let (Some(domain), Some(object), Some(string)) = (
+            d.global("AppDomain"),
+            d.global("ObjectMethodTable"),
+            d.global("StringMethodTable"),
+        ) else {
             return Ok(None);
         };
         let mut net = Net {
             layout,
             modules: HashMap::new(),
+            string: mem.read_ptr(string)?,
         };
         for module in net.loaded(mem, &d, mem.read_ptr(domain)?)? {
             let base = mem.read_ptr(module + net.layout.module_image)?;
@@ -276,9 +300,55 @@ impl Net {
 
     /// Returns the name with the namespace and the outer classes.
     pub(super) fn name(&self, mem: &impl Memory, class: Addr) -> Result<String> {
+        let (mut class, mut arrays) = (class, 0);
+        // An array has no name of its own.
+        while let Some(item) = self.item_of(mem, class)?.filter(|_| arrays < DEPTH_MAX) {
+            class = item;
+            arrays += 1;
+        }
         let declared = self.declared(mem, class)?;
         let name = declared.and_then(|(_, m, row)| m.class_name(row));
-        Ok(name.unwrap_or_default())
+        Ok(name.unwrap_or_default() + &"[]".repeat(arrays))
+    }
+
+    /// Returns the class of the items of an array of `class`, or `None` when that is no class of arrays.
+    fn item_of(&self, mem: &impl Memory, class: Addr) -> Result<Option<Addr>> {
+        let flags = mem.read::<u32>(class + self.layout.items)?;
+        let is_array = flags & HAS_ITEMS != 0 && [ARRAY, LIST].contains(&(flags & KIND));
+        Ok(match is_array {
+            true => Some(mem.read_ptr(class + self.layout.arguments)?),
+            false => None,
+        })
+    }
+
+    /// Returns whether the objects of `class` are strings.
+    #[expect(clippy::unnecessary_wraps, reason = "the other runtime can fail here")]
+    pub(super) fn is_string(&self, _: &impl Memory, class: Addr) -> Result<bool> {
+        Ok(class == self.string)
+    }
+
+    /// Returns how the arrays of `class` keep their items, or `None` when it is no class of arrays.
+    pub(super) fn items(&self, mem: &impl Memory, class: Addr) -> Result<Option<Items>> {
+        let Some(item) = self.item_of(mem, class)? else {
+            return Ok(None);
+        };
+        let stride = mem.read::<u32>(class + self.layout.items)? & ITEM_SIZE;
+        // Pointers and such have a description of another form, which the second bit marks.
+        let kind = if item.get() & 2 != 0 {
+            Kind::Unknown
+        } else {
+            let (_, shared) = self.shared(mem, item)?;
+            match mem.read::<u8>(shared + self.layout.element)? {
+                STRUCT => Kind::Struct(item),
+                code => Kind::of_element(code, mem.width()),
+            }
+        };
+        Ok(Some(Items {
+            kind,
+            stride: stride.into(),
+            len_at: self.layout.p,
+            start: self.size(mem, class)?,
+        }))
     }
 
     pub(super) fn parent(&self, mem: &impl Memory, class: Addr) -> Result<Option<Addr>> {
@@ -287,7 +357,9 @@ impl Net {
     }
 
     pub(super) fn size(&self, mem: &impl Memory, class: Addr) -> Result<u64> {
-        Ok(mem.read::<u32>(class + self.layout.base_size)?.into())
+        // The runtime counts the lock before the object too.
+        let size = u64::from(mem.read::<u32>(class + self.layout.base_size)?);
+        Ok(size.saturating_sub(self.layout.p))
     }
 
     /// Returns the pointers before an object's first field: its class.
@@ -337,7 +409,7 @@ impl Net {
                 continue;
             }
             let kind = match code {
-                0x11 => match metadata.field_struct(row) {
+                STRUCT => match metadata.field_struct(row) {
                     Some(ty) => self.struct_kind(mem, module, ty)?,
                     None => Kind::Unknown,
                 },
@@ -393,13 +465,13 @@ impl Net {
         offset: u64,
     ) -> Result<Option<Addr>> {
         let base = match code {
-            0x11 | 0x12 => objects,
+            STRUCT | 0x12 => objects,
             _ => numbers,
         };
         if base == Addr::default() {
             return Ok(None);
         }
-        if code != 0x11 {
+        if code != STRUCT {
             return Ok(Some(base + offset));
         }
         // A struct is kept in an object of its own.

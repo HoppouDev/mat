@@ -9,8 +9,8 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use clap::CommandFactory;
 use mat::{
-    Addr, Cell, ChainSearch, Dump, Expr, Guess, Memory, Process, Resolve, Resolver, ScanOptions,
-    Scope, SearchOptions, Session, Width,
+    Addr, Cell, ChainSearch, Dump, Expr, Guess, Memory, Process, Resolve, Resolver, Row,
+    ScanOptions, Scope, SearchOptions, Session, Width,
 };
 use serde_json::{Value as Json, json};
 
@@ -222,21 +222,27 @@ pub(crate) fn inspect(ctx: &Ctx, a: &InspectArgs) -> anyhow::Result<()> {
             .map(|row| {
                 let slot = |c: &Cell| json!({"bytes": bytes(c), "guess": c.describe(&map)});
                 let slots: Vec<Json> = row.cells.iter().map(slot).collect();
-                json!({"offset": row.offset, "same": row.is_same(), "slots": slots})
+                json!({"offset": row.offset, "name": row.name, "same": row.is_same(), "slots": slots})
             })
             .collect();
         print_json(&json!({"addresses": at, "rows": rows}));
         return Ok(());
     }
+    // Fields have names, which say more than their bytes do.
+    let names = rows.iter().filter_map(|row| row.name.as_deref());
+    let width = names.map(|name| name.chars().count()).max();
+    let name = |row: &Row| match width {
+        Some(width) => format!("{:<width$}  ", row.name.as_deref().unwrap_or_default()),
+        None => String::new(),
+    };
     if let [_] = at.as_slice() {
         for row in &rows {
             let cell = &row.cells[0];
-            outln!(
-                "+{:#06x}  {}  {}",
-                row.offset,
-                bytes(cell),
-                cell.describe(&map)
-            );
+            let first = match width {
+                Some(_) => name(row),
+                None => format!("{}  ", bytes(cell)),
+            };
+            outln!("+{:#06x}  {first}{}", row.offset, cell.describe(&map));
         }
         return Ok(());
     }
@@ -255,13 +261,18 @@ pub(crate) fn inspect(ctx: &Ctx, a: &InspectArgs) -> anyhow::Result<()> {
             .map(|(cell, width)| format!("{cell:<width$}"));
         cells.collect::<Vec<_>>().join("  ").trim_end().to_owned()
     };
-    outln!("           {}", line(&mut at.iter().map(Addr::to_string)));
+    let blank = " ".repeat(width.map_or(0, |width| width + 2));
+    outln!(
+        "           {blank}{}",
+        line(&mut at.iter().map(Addr::to_string))
+    );
     for (row, cells) in rows.iter().zip(&shown) {
         // The mark shows which fields tell the objects apart.
         let mark = if row.is_same() { ' ' } else { '*' };
         outln!(
-            "+{:#06x} {mark}  {}",
+            "+{:#06x} {mark}  {}{}",
             row.offset,
+            name(row),
             line(&mut cells.iter().cloned())
         );
     }

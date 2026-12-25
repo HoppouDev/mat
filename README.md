@@ -110,6 +110,15 @@ There the names in the program's source lead to a value, and they survive a rest
 mat classes app Player                                       # loaded classes whose name contains Player
 mat symbols app Assembly-CSharp                              # the static fields of an assembly
 mat watch app 'Assembly-CSharp!World.player.health' -t i32
+mat inspect app '[Assembly-CSharp!World.player]'             # the object's fields by name
+```
+
+```text
++0x0000          -> 0x7f3a10c0 (vtable of Game.Player)
++0x0010  name    -> 0x7f3b2080 "Alice"
++0x0018  next    null
++0x0020  health  i32 100
++0x0024  pos.x   f32 12.5
 ```
 
 - `assembly!Class.field` is the address of a static field, also of one that a base class declares, as in `Singleton<World>`.
@@ -120,6 +129,7 @@ mat watch app 'Assembly-CSharp!World.player.health' -t i32
 
 Mat supports every Mono from Unity 5 on, and Wine's and the desktop one except on 32-bit Linux.
 It does not support Unity's IL2CPP, .NET Framework, .NET 8 and earlier, native AOT, and single files built with .NET 9.
+In .NET, fields that are generic structs, such as `int?`, show as raw numbers.
 A class has no static fields in memory before the program first uses it, and those marked `[ThreadStatic]` are left out.
 
 ## Dumps
@@ -160,7 +170,7 @@ Every printed signature was checked to match once and lead back to the address.
 | `mat classes <target> [name]` | Classes that a Mono or .NET program has loaded, or only those whose name contains `name` |
 | `mat ps [name]` | Processes with their command lines, or only those `name` matches |
 | `mat read <target> <addr>` | Hex dump (`??` where unreadable), or values with `-t` |
-| `mat inspect <target> <addr>...` | Each pointer-sized slot as its likely pointer, C++ object, floats, integers or text, with several addresses side by side and `*` where they differ |
+| `mat inspect <target> <addr>...` | Each pointer-sized slot as its likely pointer, C++ object, floats, integers or text, or an object's fields by name (see [Unity, Mono and .NET](#unity-mono-and-net)), with several addresses side by side and `*` where they differ |
 | `mat disasm <target> <addr>` | x86 instructions with branch and data targets labelled |
 | `mat write <target> <addr> <value>` | Write one value of `-t` type (default `f32`) |
 | `mat find <target> <pattern>` | Byte patterns with `?` for any half of a byte, or `--text`/`--utf16`, with `-i` for either case |

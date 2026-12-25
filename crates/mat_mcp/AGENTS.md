@@ -42,8 +42,8 @@ Numbers may also come as decimal or `0x` strings.
   A pid counts for the run that was alive at the start, and a name for every process that has it.
   A dump counts by its file as the user wrote it, also with `--allow-any`, so a client can't open or probe for other files.
   A scan of a dump is filtered in that dump, never in the process it came from.
-- A call returns at most 4096 bytes of target memory, counting raw bytes, typed values, inspect text and disassembled code (15 bytes per instruction asked for).
-  Addresses, pointer chains and the names of modules, symbols and classes don't count.
+- A call returns at most 4096 bytes of target memory, counting raw bytes, typed values, inspect text with the strings it shows, and disassembled code (15 bytes per instruction asked for).
+  Addresses, pointer chains and the names of modules, symbols, classes and fields don't count.
 - Lists default to 50 entries and return at most 1000, with the total count.
 - There is no dump tool, because a dump is only useful for its contents, which hard rule 4 keeps on this machine.
 - `list_processes` leaves out command lines, which can hold secrets.

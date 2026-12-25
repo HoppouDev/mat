@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use super::accessor::{Argument, Function};
+use super::object::Items;
 use super::{DEPTH_MAX, Field, Kind, NAME_MAX, Place, source_name};
 use crate::image::{part, u16_at, u32_at};
 use crate::{Addr, Memory, Module, Result, Width};
@@ -31,6 +32,9 @@ const FIELDS_MAX: u64 = 1 << 16;
 const DOMAINS_MAX: u64 = 1 << 10;
 /// The kind of a class made from a generic one, such as `List<int>`.
 const GENERIC_INSTANCE: u8 = 3;
+
+/// The type of strings.
+const STRING: u8 = 0x0e;
 
 /// Bits of a field's attributes.
 const STATIC: u64 = 0x10;
@@ -273,6 +277,33 @@ impl Mono {
 
     pub(super) fn size(&self, mem: &impl Memory, class: Addr) -> Result<u64> {
         Ok(mem.read::<u32>(class + 3 * self.p + 4)?.into())
+    }
+
+    /// Returns whether the objects of `class` are strings.
+    pub(super) fn is_string(&self, mem: &impl Memory, class: Addr) -> Result<bool> {
+        Ok(mem.read::<u8>(class + self.class_type + self.p + 2)? == STRING)
+    }
+
+    /// Returns how the arrays of `class` keep their items, or `None` when it is no class of arrays.
+    pub(super) fn items(&self, mem: &impl Memory, class: Addr) -> Result<Option<Items>> {
+        let dimensions = mem.read::<u8>(class + 3 * self.p + 2)?;
+        if dimensions == 0 {
+            return Ok(None);
+        }
+        let item = mem.read_ptr(class)?;
+        let ty = item + self.class_type;
+        let code = mem.read::<u8>(ty + self.p + 2)?;
+        let kind = self.kind(mem, code, mem.read_ptr(ty)?)?;
+        let stride = match kind {
+            Kind::Pointer | Kind::Reference => self.p,
+            _ => self.size(mem, item)?.saturating_sub(self.header() * self.p),
+        };
+        Ok(Some(Items {
+            kind,
+            stride,
+            len_at: 3 * self.p,
+            start: 4 * self.p,
+        }))
     }
 
     /// Returns the pointers before an object's first field: its vtable and its lock.

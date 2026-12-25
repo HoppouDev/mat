@@ -1,6 +1,9 @@
 //! Guesses what memory holds, for exploring structs: the kind of each slot and the C++ classes of objects.
 
-use crate::{Addr, Error, Holes, Map, Memory, Result, Width};
+use std::ops::Range;
+
+use crate::managed::{Kind, Managed, Target};
+use crate::{Addr, Error, Holes, Map, Memory, Result, ValueType, Width};
 
 /// The longest class name read.
 // Names of nested templates grow far longer, and nobody reads those.
@@ -13,18 +16,18 @@ pub enum Guess {
     Unreadable,
     /// A pointer into a readable region.
     Pointer(Addr),
-    /// A pointer to an object of a C++ class with virtual functions.
+    /// A pointer to an object of a C++ class with virtual functions, or of a class of a Mono or .NET program.
     Object {
         /// Where the object is.
         at: Addr,
-        /// The class's name, as [`class_name`] gives it.
+        /// The class's name, as [`class_name`] or [`crate::classes`] gives it.
         class: String,
     },
-    /// The pointer to its class's virtual functions that an object starts with.
+    /// The pointer to its class's virtual functions or other data that an object starts with.
     Vtable {
         /// Where the table is.
         at: Addr,
-        /// The class's name, as [`class_name`] gives it.
+        /// The class's name, as [`class_name`] or [`crate::classes`] gives it.
         class: String,
     },
     /// Printable ASCII, possibly ending in NULs.
@@ -33,9 +36,24 @@ pub enum Guess {
     Floats,
     /// Anything else, best read as integers.
     Ints,
+    /// A number of a known type.
+    Number(ValueType),
+    /// A boolean of one byte.
+    Bool,
+    /// UTF-16 text in the slot itself.
+    Utf16,
+    /// A null reference or pointer.
+    Null,
+    /// A pointer to a string of a Mono or .NET program.
+    String {
+        /// Where the string is.
+        at: Addr,
+        /// Its text, which ends in `...` after 64 characters.
+        text: String,
+    },
 }
 
-/// One pointer-sized slot of memory.
+/// One slot of memory, as large as a pointer or the field it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cell {
     /// Where it is.
@@ -64,7 +82,20 @@ impl Cell {
                 format!("{:?}", text.trim_end_matches('\0'))
             }
             Guess::Floats => format!("f32 {}", halves(|b| f32::from_le_bytes(b).to_string())),
+            Guess::Ints if !self.bytes.len().is_multiple_of(4) => {
+                let bytes: Vec<String> = self.bytes.iter().map(u8::to_string).collect();
+                format!("u8 {}", bytes.join(", "))
+            }
             Guess::Ints => format!("i32 {}", halves(|b| i32::from_le_bytes(b).to_string())),
+            Guess::Number(ty) => format!("{ty} {}", ty.decode(&self.bytes)),
+            Guess::Bool => format!("bool {}", self.bytes != [0]),
+            Guess::Utf16 => {
+                let units = self.bytes.as_chunks::<2>().0.iter();
+                let units: Vec<u16> = units.map(|&b| u16::from_le_bytes(b)).collect();
+                format!("{:?}", String::from_utf16_lossy(&units))
+            }
+            Guess::Null => "null".into(),
+            Guess::String { at, text } => format!("-> {} {text:?}", place(*at)),
         }
     }
 }
@@ -72,6 +103,10 @@ impl Cell {
 /// The slots at one offset from each address that is compared.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
+    /// The field's name in the source, such as `pos.x`, or `[2]` for an item of an array.
+    ///
+    /// Only objects of Mono and .NET programs have names.
+    pub name: Option<String>,
     /// The distance from the start.
     pub offset: u64,
     /// One slot for each address, in their order.
@@ -90,8 +125,9 @@ impl Row {
     }
 }
 
-/// Guesses what the whole pointer-sized slots in the `len` bytes at each address hold.
+/// Tells or guesses what the `len` bytes at each address hold.
 ///
+/// For objects of one class in a Mono or .NET program there is a row for each field, and for others one for each whole pointer-sized slot.
 /// Several addresses of the same kind of object show side by side which fields differ.
 ///
 /// # Errors
@@ -101,23 +137,88 @@ pub fn inspect(mem: &impl Memory, map: &Map, at: &[Addr], len: usize) -> Result<
     let size = mem.width().bytes();
     let read = |&at: &Addr| mem.read_holes(at, len);
     let read = at.iter().map(read).collect::<Result<Vec<_>>>()?;
-    let rows = (0..len / size).map(|i| {
-        let slot = i * size..(i + 1) * size;
-        let cell = |holes: &Holes| {
-            let bytes = holes.bytes[slot.clone()].to_vec();
-            let guess = match holes.are_readable(&slot) {
-                true => guess(mem, map, &bytes)?,
-                false => Guess::Unreadable,
-            };
-            let at = holes.at + slot.start as u64;
-            Ok(Cell { at, bytes, guess })
-        };
-        Ok(Row {
-            offset: slot.start as u64,
-            cells: read.iter().map(cell).collect::<Result<_>>()?,
+    if let Some(rows) = fields(mem, map, at, &read)? {
+        return Ok(rows);
+    }
+    (0..len / size)
+        .map(|i| {
+            row(&read, None, i * size..(i + 1) * size, |slot| {
+                guess(mem, map, slot)
+            })
         })
-    });
-    rows.collect()
+        .collect()
+}
+
+/// Returns the row with the bytes in the range `slot` of each of `read`, as `guess` tells what they hold.
+fn row(
+    read: &[Holes],
+    name: Option<String>,
+    slot: Range<usize>,
+    guess: impl Fn(&[u8]) -> Result<Guess>,
+) -> Result<Row> {
+    let cell = |holes: &Holes| {
+        let bytes = holes.bytes[slot.clone()].to_vec();
+        let guess = match holes.are_readable(&slot) {
+            true => guess(&bytes)?,
+            false => Guess::Unreadable,
+        };
+        let at = holes.at + slot.start as u64;
+        Ok(Cell { at, bytes, guess })
+    };
+    Ok(Row {
+        name,
+        offset: slot.start as u64,
+        cells: read.iter().map(cell).collect::<Result<_>>()?,
+    })
+}
+
+/// Returns a row for each field in the bytes that were `read` at `at`, or `None` unless these are objects of one class.
+fn fields(mem: &impl Memory, map: &Map, at: &[Addr], read: &[Holes]) -> Result<Option<Vec<Row>>> {
+    let managed = match map.managed(mem) {
+        // Without its runtime a program is explored like a native one.
+        Err(Error::Invalid(_)) | Ok(None) => return Ok(None),
+        Err(e) => return Err(e),
+        Ok(Some(managed)) => managed,
+    };
+    let len = read.first().map_or(0, |holes| holes.bytes.len());
+    let Some((class, slots)) = managed.values(mem, at, len as u64)? else {
+        return Ok(None);
+    };
+    let (size, mut rows) = (mem.width().bytes(), Vec::new());
+    if size <= len {
+        let start = |slot: &[u8]| {
+            Ok(Guess::Vtable {
+                at: mem.width().decode(slot),
+                class: class.clone(),
+            })
+        };
+        rows.push(row(read, None, 0..size, start)?);
+    }
+    for slot in slots {
+        let range = slot.offset as usize..(slot.offset + slot.size) as usize;
+        let typed = |bytes: &[u8]| typed(mem, &managed, slot.kind, bytes);
+        rows.push(row(read, Some(slot.name), range, typed)?);
+    }
+    Ok(Some(rows))
+}
+
+/// Tells what a field of this `kind` holds.
+fn typed(mem: &impl Memory, managed: &Managed, kind: Kind, slot: &[u8]) -> Result<Guess> {
+    Ok(match kind {
+        Kind::Number(ty) => Guess::Number(ty),
+        Kind::Bool => Guess::Bool,
+        Kind::Char => Guess::Utf16,
+        Kind::Struct(_) | Kind::Unknown => Guess::Ints,
+        Kind::Pointer | Kind::Reference => match mem.width().decode(slot) {
+            at if at == Addr::default() => Guess::Null,
+            at if kind == Kind::Pointer => Guess::Pointer(at),
+            at => match managed.target(mem, at)? {
+                Some(Target::Text(text)) => Guess::String { at, text },
+                Some(Target::Object(class)) => Guess::Object { at, class },
+                None => Guess::Pointer(at),
+            },
+        },
+    })
 }
 
 /// Guesses what `slot` holds.
