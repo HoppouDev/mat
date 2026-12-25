@@ -3,6 +3,8 @@
 
 # commit-msg is needed so `prek install` also wires up the cog hook.
 default_install_hook_types = ["pre-commit", "commit-msg"]
+# cog bump writes the changelog in a format of its own.
+exclude = "^CHANGELOG\\.md$"
 
 [[repos]]
 repo = "builtin"
