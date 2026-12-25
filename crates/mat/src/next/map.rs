@@ -1,6 +1,7 @@
 //! What a target has mapped at one moment: its regions and its modules.
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use super::{Addr, Error, Expr, Memory, Result, Width, image};
@@ -186,10 +187,46 @@ impl Map {
 
     /// Returns the readable regions, clipped to `md`'s image.
     pub fn regions_of(&self, md: &Module) -> Vec<Region> {
-        let inside = |r: &&Region| r.readable && r.start < md.end && md.base < r.end;
+        self.clipped(&(md.base..md.end))
+    }
+}
+
+/// Which memory a scan, search or dump reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Scope {
+    /// Writable regions, where live values are.
+    #[default]
+    Writable,
+    /// Every readable region.
+    All,
+    /// The image of the module with this name.
+    Module(String),
+    /// The addresses in this range.
+    Range(Range<Addr>),
+}
+
+impl Map {
+    /// Returns the readable regions in `scope`, clipped to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NoModule`] or [`Error::AmbiguousModule`] unless exactly one module has the scope's name.
+    pub fn in_scope(&self, scope: &Scope) -> Result<Vec<Region>> {
+        let readable = self.regions.iter().filter(|r| r.readable);
+        Ok(match scope {
+            Scope::Writable => readable.filter(|r| r.writable).cloned().collect(),
+            Scope::All => readable.cloned().collect(),
+            Scope::Module(name) => self.regions_of(self.module(name)?),
+            Scope::Range(range) => self.clipped(range),
+        })
+    }
+
+    /// Returns the readable regions, clipped to `range`.
+    fn clipped(&self, range: &Range<Addr>) -> Vec<Region> {
+        let inside = |r: &&Region| r.readable && r.start < range.end && range.start < r.end;
         let clip = |r: &Region| Region {
-            start: r.start.max(md.base),
-            end: r.end.min(md.end),
+            start: r.start.max(range.start),
+            end: r.end.min(range.end),
             ..r.clone()
         };
         self.regions.iter().filter(inside).map(clip).collect()
@@ -296,6 +333,13 @@ mod tests {
         let ends: Vec<_> = inside.iter().map(|r| r.end.get()).collect();
         assert_eq!(ends, [0x2_1000, 0x2_3000, 0x2_8000]);
         assert_eq!(inside[1].perms(), "r-x");
+        let count = |scope: &Scope| map.in_scope(scope).unwrap().len();
+        assert_eq!((count(&Scope::Writable), count(&Scope::All)), (1, 3));
+        assert_eq!(count(&Scope::Module("my module.dll".into())), 3);
+        let range = Addr::new(0x2_0ff0)..Addr::new(0x2_1010);
+        let part = map.in_scope(&Scope::Range(range)).unwrap();
+        assert_eq!((part[0].size(), part[1].size()), (0x10, 0x10));
+        assert!(map.in_scope(&Scope::Module("no.dll".into())).is_err());
     }
 
     #[test]

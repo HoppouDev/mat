@@ -116,6 +116,9 @@ pub enum Error {
     /// A bad argument, such as an empty range.
     #[error("{0}")]
     Invalid(String),
+    /// A file that is no dump or session of this version.
+    #[error("{0}")]
+    BadFile(String),
     /// A feature this platform does not offer.
     #[error("{0} is not supported on this platform")]
     Unsupported(&'static str),

@@ -1,6 +1,7 @@
 //! A made-up target for tests, which needs no process and never changes unless asked to.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use super::{Addr, Backing, Memory, PAGE, ReadAt, Region, Result, Run, Width};
@@ -12,6 +13,8 @@ pub(crate) struct Fixture {
     pages: BTreeMap<u64, Vec<u8>>,
     width: Width,
     run: Run,
+    /// Whether pages missing in an untouched region are zeros, by its range.
+    untouched: Vec<Range<u64>>,
     /// Added to every byte and raised by each read when the memory should keep changing.
     drift: Option<AtomicU8>,
 }
@@ -27,6 +30,7 @@ impl Fixture {
                 started: Some(1),
                 program: None,
             },
+            untouched: Vec::new(),
             drift: None,
         }
     }
@@ -54,6 +58,15 @@ impl Fixture {
             backing,
         });
         self.regions.sort_by_key(|r| r.start);
+        self
+    }
+
+    /// Adds a private region of `len` bytes at `at` that the target never touched.
+    pub(crate) fn untouched(mut self, at: u64, len: u64) -> Self {
+        self = self.data(at, &[]);
+        let region = self.regions.iter_mut().find(|r| r.start == Addr::new(at));
+        region.expect("it was just added").end = Addr::new(at + len);
+        self.untouched.push(at..at + len);
         self
     }
 
@@ -92,8 +105,11 @@ impl Memory for Fixture {
         for r in reads {
             while r.done < r.into.len() {
                 let at = (r.at + r.done as u64).get();
-                let Some(page) = self.pages.get(&(at / PAGE)) else {
-                    break;
+                let zeros = self.untouched.iter().any(|u| u.contains(&at));
+                let page = match self.pages.get(&(at / PAGE)) {
+                    Some(page) => page,
+                    None if zeros => &vec![0; PAGE as usize],
+                    None => break,
                 };
                 let page = &page[(at % PAGE) as usize..];
                 let len = page.len().min(r.into.len() - r.done);
@@ -116,6 +132,18 @@ impl Memory for Fixture {
 
     fn run(&self) -> &Run {
         &self.run
+    }
+
+    fn touched(&self, range: Range<Addr>) -> Result<Option<Vec<Range<Addr>>>> {
+        // Of other memory nothing is known, as on a system that can't tell.
+        let known = |u: &Range<u64>| u.start <= range.start.get() && range.end.get() <= u.end;
+        if !self.untouched.iter().any(known) {
+            return Ok(None);
+        }
+        let pages = range.start.get() / PAGE..range.end.get().div_ceil(PAGE);
+        let touched = self.pages.range(pages);
+        let page = |(p, _): (&u64, _)| Addr::new(p * PAGE)..Addr::new((p + 1) * PAGE);
+        Ok(Some(touched.map(page).collect()))
     }
 }
 
