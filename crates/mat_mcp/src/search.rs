@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, bail};
-use mat::{Cand, Cond, Pid, Process, Progress, SNAPSHOT_LIST_MAX, ScanOptions, ValueType};
+use mat::{Cand, Cond, Process, Progress, SNAPSHOT_LIST_MAX, ScanOptions, ValueType};
 
 /// Steps kept for undo besides the current one.
 // Five steps cover a typical scan, filter, filter, filter, filter run.
@@ -48,10 +48,8 @@ impl Drop for Snapshot {
 
 /// One step of a scan.
 pub(crate) struct Step {
-    /// The scanned process.
-    pub pid: Pid,
-    /// Start time of the scanned run, to catch a reused pid.
-    start: Option<u64>,
+    /// The scanned run of the process.
+    pub process: Process,
     /// The scanned value type.
     pub ty: ValueType,
     /// Bytes between candidates, or the value size when unset.
@@ -70,11 +68,11 @@ impl Step {
 
     /// Opens the scanned process, refused when a new process has reused its pid.
     pub(crate) fn open(&self) -> anyhow::Result<Process> {
-        let p = Process::open(self.pid)?;
-        if !p.is_run_started_at(self.start) {
+        let pid = self.process.pid();
+        let p = Process::open(pid)?;
+        if !self.process.is_same_run_as(&p) {
             bail!(
-                "process {} restarted since the scan because a new process reused its pid, so scan again",
-                self.pid
+                "process {pid} restarted since the scan because a new process reused its pid, so scan again"
             );
         }
         Ok(p)
@@ -168,8 +166,7 @@ impl Search {
         opts: &ScanOptions,
     ) -> anyhow::Result<&Step> {
         let mut step = Step {
-            pid: p.pid(),
-            start: p.start_time(),
+            process: p.clone(),
             ty,
             align: opts.align,
             snapshot: None,
@@ -197,8 +194,7 @@ impl Search {
         let cur = self.current()?;
         let p = cur.open()?;
         let mut step = Step {
-            pid: cur.pid,
-            start: cur.start,
+            process: cur.process.clone(),
             ty: cur.ty,
             align: cur.align,
             snapshot: None,

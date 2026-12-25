@@ -214,6 +214,7 @@ sudo setcap cap_sys_ptrace=ep target/release/mat-mcp
 
 Add it to your client as a stdio server and name the programs it may read, for example `{"command": "/path/to/mat/target/release/mat-mcp", "args": ["--allow", "app"]}`.
 Repeat `--allow` for more of them, each a process name or the pid of a running process.
+Windows takes only pids for now, and there a pid stays allowed if the same program gets it again after a restart.
 The server refuses every other process and doesn't list it, and it doesn't start without `--allow` unless you pass `--allow-any`.
 A name is what the process calls itself, so allow only names you trust.
 It speaks [MCP](https://modelcontextprotocol.io/specification) 2026-07-28 and also serves 2025-11-25 clients.

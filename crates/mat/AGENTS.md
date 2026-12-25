@@ -6,7 +6,8 @@ The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../
 
 All memory reading, writing, scanning, filtering, module and pointer-chain logic lives here, as plain functions on plain values.
 It has no clap, no file formats other than the dump and no printing, and it logs with `tracing`.
-Everything goes through a `Process` value (`Process::open(pid)` or `Process::find(name)`), which holds only plain values (pid, pointer width, start time) and no OS handle between calls.
+Everything goes through a `Process` value (`Process::open(pid)` or `Process::find(name)`), which holds only plain values (pid, pointer width, start time, the program's file) and no OS handle between calls.
+`is_same_run_as` compares two of them by pid and start time, or by the program's file on Windows, where the hard rules allow no start time yet.
 A `Pid` is always positive, `Pid::current` is this process's own, and `Pid::from_target` reads a target given as text, which is a pid when it is a number and a process name otherwise.
 The platform calls live in `src/linux.rs` and `src/windows.rs`, which provide the same few functions (`regions`, `regions_in`, `read`, `read_batch`, `write`, `patch`, `fatal`, `start_time`, `exe_name`, `processes`).
 `linux.rs` converts the names it reads from `/proc` lossily, because a file or process name can hold any bytes and the kernel cuts a long process name even inside a letter.

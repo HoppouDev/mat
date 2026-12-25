@@ -34,6 +34,25 @@ fn own_pointer_width_and_start_time_are_detected() {
 }
 
 #[test]
+fn another_program_with_the_same_pid_is_another_run() {
+    let p = me();
+    assert!(p.program.is_some());
+    assert!(p.is_same_run_as(&me()));
+    let run = |start, program: &str| Process {
+        start,
+        program: Some(program.into()),
+        ..me()
+    };
+    // Windows can't tell when a process started.
+    let unknown = run(None, "/x/app.exe");
+    assert!(unknown.is_same_run_as(&run(None, "/x/app.exe")));
+    assert!(!unknown.is_same_run_as(&run(None, "/x/other.exe")));
+    assert!(!run(Some(1), "/x/app").is_same_run_as(&run(Some(2), "/x/app")));
+    // A program can replace itself and stays the same process.
+    assert!(run(Some(1), "/x/sh").is_same_run_as(&run(Some(1), "/x/app")));
+}
+
+#[test]
 fn dump_round_trips_own_memory() {
     let path = std::env::temp_dir().join(format!("mat-test-{}.bin", std::process::id()));
     let mut file = File::create(&path).unwrap();
@@ -747,17 +766,17 @@ fn pointers_are_as_wide_as_in_the_program_that_runs() {
         part(base, base + 0x1000, false),
         part(base + 0x1000, base + 0x3000, true),
     ];
+    let width_in = |regions: &[Region]| p.main_image(regions).unwrap().unwrap().1.ptr_size;
     // The machine type is the same for both, so it can't tell them apart.
     for (magic, width) in [(PE32, 4), (PE64, 8)] {
         p.write_bytes(base, &pe_file(magic)).unwrap();
-        assert_eq!(p.detect_ptr_size(&loaded).unwrap(), Some(width));
+        assert_eq!(width_in(&loaded), Some(width));
     }
     // Only a data copy of a 32-bit program, so this process's own program counts.
     p.write_bytes(base, &pe_file(PE32)).unwrap();
     let mut regions = vec![part(base, base + 0x2000, false)];
     regions.extend(p.regions().unwrap());
-    let width = p.detect_ptr_size(&regions).unwrap();
-    assert_eq!(width, Some(size_of::<usize>()));
+    assert_eq!(width_in(&regions), Some(size_of::<usize>()));
     unmap_pages(base, 3 * 4096);
 }
 
@@ -1263,6 +1282,7 @@ fn unreadable_process_is_an_error_not_zero_results() {
         pid: init,
         ptr_size: 8,
         start: None,
+        program: None,
     };
     let any = Cond::Range {
         min: f(0.0),

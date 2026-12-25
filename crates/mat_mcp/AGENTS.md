@@ -34,6 +34,7 @@ When a call carries `_meta.progressToken`, the server sends `notifications/progr
   Every tool opens its target through `Allow::open`, which refuses the others, and `list_processes` leaves them out.
   A refusal reads the same whether or not such a process runs, so a client can't probe for them.
   A pid counts for the run that was alive at the start, and a name for every process that has it.
+  Windows can't tell runs of a program apart yet, so there a pid stays allowed when the same program gets it again, but not when another one does.
 - A call returns at most 4096 bytes of target memory, counting raw bytes, typed values, inspect text and disassembled code (15 bytes per instruction asked for).
   Addresses and pointer chains don't count.
 - Lists default to 50 entries and return at most 1000, with the total count.
@@ -72,7 +73,7 @@ The scan lives in memory, like the CLI's session file: the current step and five
 `filter` borrows the current step's list, so steps are never copied, and a snapshot becomes a list once at most 100 000 candidates are left.
 A new scan drops the steps of the one before it.
 A call that fails or is cancelled changes neither the scan nor the kept chains, and `pointer_verify` also keeps them when none leads to the address, since the address may be wrong.
-A filter refuses a process whose start time changed, because a new process reused the pid.
+A filter refuses a process that is not the scanned run (`is_same_run_as`), because a new process reused the pid.
 Snapshots live in a folder only the user can read, one per search.
 On Unix it is in `/var/tmp`, or in `TMPDIR` if that is set, because a snapshot is as large as the target's writable memory and `/tmp` is often kept in memory itself.
 On Unix a snapshot file loses its name as soon as it is open, so a killed server leaves only an empty dir.

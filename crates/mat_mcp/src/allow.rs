@@ -9,7 +9,7 @@ const USAGE: &str = "usage: mat-mcp --allow <pid or name> [--allow <pid or name>
 /// One process the user allowed.
 #[derive(Debug)]
 pub(crate) enum Entry {
-    /// The run of a pid that was alive when the server started, so a reused pid is not allowed.
+    /// The run of a pid that was alive when the server started, so another program that gets the pid is not allowed.
     Run(Process),
     /// Every process with this name, so it may start later or restart.
     Name(String),
@@ -110,11 +110,7 @@ impl Allow {
         let mut has_names = false;
         for e in entries {
             match e {
-                Entry::Run(run) if run.pid() == p.pid() => {
-                    if run.is_run_started_at(p.start_time()) {
-                        return Ok(true);
-                    }
-                }
+                Entry::Run(run) if run.is_same_run_as(p) => return Ok(true),
                 Entry::Run(_) => {}
                 Entry::Name(_) => has_names = true,
             }

@@ -6,6 +6,8 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 
+use image::Image;
+
 #[cfg(feature = "disasm")]
 mod disasm;
 mod dump;
@@ -220,6 +222,8 @@ pub struct Process {
     pid: Pid,
     ptr_size: usize,
     start: Option<u64>,
+    /// The main program's file.
+    program: Option<PathBuf>,
 }
 
 impl Process {
@@ -235,11 +239,13 @@ impl Process {
             pid,
             ptr_size: size_of::<usize>(),
             start: sys::start_time(pid),
+            program: None,
         };
         let regions = p.regions()?;
         // Listing regions needs less permission than reading, so `mat maps` works without it.
-        if let Ok(Some(n)) = p.detect_ptr_size(&regions) {
-            p.ptr_size = n;
+        if let Ok(Some((r, image))) = p.main_image(&regions) {
+            p.ptr_size = image.ptr_size.unwrap_or(p.ptr_size);
+            p.program.clone_from(&r.path);
         }
         Ok(p)
     }
@@ -305,6 +311,17 @@ impl Process {
         self.start.zip(start).is_none_or(|(now, then)| now == then)
     }
 
+    /// Returns whether `other` is the same run of the same process, opened at another time.
+    ///
+    /// Where start times are unknown, as on Windows, the program's file decides, so another program with the pid is told apart but not a new run of the same one.
+    pub fn is_same_run_as(&self, other: &Process) -> bool {
+        self.pid == other.pid
+            && match (self.start, other.start) {
+                (Some(a), Some(b)) => a == b,
+                _ => self.program == other.program,
+            }
+    }
+
     /// Returns whether the pid still belongs to the run that was opened, which holds where the platform can't tell.
     ///
     /// Reads and writes don't check this, so a program that keeps a `Process` for long asks before it writes.
@@ -317,24 +334,23 @@ impl Process {
         self.ptr_size
     }
 
-    /// Reads only the main executable's header, not every module's.
-    fn detect_ptr_size(&self, regions: &[Region]) -> Result<Option<usize>> {
+    /// Returns the region with the main program's header and what the header says, without reading every module's.
+    fn main_image<'a>(&self, regions: &'a [Region]) -> Result<Option<(&'a Region, Image)>> {
         let name = |r: &Region| r.path.as_deref().map(file_name);
         for r in regions {
             // A runtime such as Mono maps a program's file only as data, and the program runs as wide as the runtime.
             if name(r).is_some_and(|n| n.to_ascii_lowercase().ends_with(".exe"))
                 && let Some(image) = image::at(self, regions, r)?
                 && image.is_loaded
-                && let Some(n) = image.ptr_size
             {
-                return Ok(Some(n));
+                return Ok(Some((r, image)));
             }
         }
         let exe = sys::exe_name(self.pid);
-        match regions.iter().find(|r| exe.is_some() && name(r) == exe) {
-            Some(r) => Ok(image::at(self, regions, r)?.and_then(|image| image.ptr_size)),
-            None => Ok(None),
-        }
+        let Some(r) = regions.iter().find(|r| exe.is_some() && name(r) == exe) else {
+            return Ok(None);
+        };
+        Ok(image::at(self, regions, r)?.map(|image| (r, image)))
     }
 
     /// Returns every mapped region.

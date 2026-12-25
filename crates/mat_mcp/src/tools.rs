@@ -610,7 +610,7 @@ fn step_json(s: &Step) -> anyhow::Result<Json> {
         .map(|(a, v)| json!({"address": hex(*a), "value": v}))
         .collect();
     Ok(
-        json!({"pid": s.pid, "type": s.ty.name(), "count": s.count()?,
+        json!({"pid": s.process.pid(), "type": s.ty.name(), "count": s.count()?,
               "snapshot": s.is_snapshot(), "candidates": shown}),
     )
 }
