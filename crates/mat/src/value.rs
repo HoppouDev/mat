@@ -115,11 +115,13 @@ impl ValueType {
     /// Returns a [`ParseError`] for text that is not a number or does not fit this type.
     pub fn parse(self, s: &str) -> Result<Value, ParseError> {
         let bad = |reason: String| ParseError::new(s, reason);
-        let not = |e: std::num::ParseFloatError| bad(format!("not a {}: {e}", self.name()));
-        match self {
-            ValueType::F32 => return Ok(Value::F32(s.parse().map_err(not)?)),
-            ValueType::F64 => return Ok(Value::F64(s.parse().map_err(not)?)),
-            _ => {}
+        let out = || bad(format!("out of range for {}", self.name()));
+        if self.is_float() {
+            let v = self.parse_float(s)?;
+            // Only a number that is too large has digits, unlike `inf`.
+            let is_too_large = matches!(v.num(), Num::Float(x) if x.is_infinite())
+                && s.contains(|c: char| c.is_ascii_digit());
+            return if is_too_large { Err(out()) } else { Ok(v) };
         }
         let neg = s.starts_with('-');
         let unsigned = s.strip_prefix(['-', '+']).unwrap_or(s);
@@ -132,7 +134,6 @@ impl ValueType {
         let mag = i128::from_str_radix(digits, radix)
             .map_err(|e| bad(format!("not a {}: {e}", self.name())))?;
         let v = if neg { -mag } else { mag };
-        let out = || bad(format!("out of range for {}", self.name()));
         Ok(match self {
             ValueType::I8 => Value::I8(v.try_into().map_err(|_| out())?),
             ValueType::I16 => Value::I16(v.try_into().map_err(|_| out())?),
@@ -143,6 +144,15 @@ impl ValueType {
             ValueType::U32 => Value::U32(v.try_into().map_err(|_| out())?),
             ValueType::U64 => Value::U64(v.try_into().map_err(|_| out())?),
             ValueType::F32 | ValueType::F64 => unreachable!("floats returned above"),
+        })
+    }
+
+    /// Parses a float as Rust does, which turns a number too large for the type into infinity.
+    fn parse_float(self, s: &str) -> Result<Value, ParseError> {
+        let bad = |e| ParseError::new(s, format!("not a {}: {e}", self.name()));
+        Ok(match self {
+            ValueType::F32 => Value::F32(s.parse().map_err(bad)?),
+            _ => Value::F64(s.parse().map_err(bad)?),
         })
     }
 }
@@ -387,9 +397,10 @@ impl Cond {
         let x: f64 = value
             .parse()
             .map_err(|e| ParseError::new(value, format!("{e}")))?;
+        // A bound past the largest float becomes infinity, which leaves every float inside.
         Ok(Cond::Range {
-            min: ty.parse(&(x - t).to_string())?,
-            max: ty.parse(&(x + t).to_string())?,
+            min: ty.parse_float(&(x - t).to_string())?,
+            max: ty.parse_float(&(x + t).to_string())?,
         })
     }
 
@@ -544,6 +555,22 @@ mod tests {
         assert!(Cond::Ne(nan).validate(ValueType::F32).is_err());
         assert!(Cond::Gt(Value::F32(1.0)).validate(ValueType::F32).is_ok());
         assert!(!Cond::Gt(Value::F32(1.0)).matches(None, nan));
+    }
+
+    #[test]
+    fn floats_too_large_for_the_type_are_refused() {
+        let (single, double) = (ValueType::F32, ValueType::F64);
+        for (ty, text) in [(single, "1e39"), (single, "-1e39"), (double, "1e400")] {
+            let err = ty.parse(text).unwrap_err();
+            assert!(err.reason().contains("out of range"), "{text}: {err}");
+        }
+        assert_eq!(double.parse("1e39").unwrap(), Value::F64(1e39));
+        // Infinity still has a name, and a session file holds it.
+        for text in ["inf", "-inf", "infinity"] {
+            assert!(single.parse(text).is_ok(), "{text}");
+        }
+        let near = Cond::near(single, "3.4e38", Some(1e38)).unwrap();
+        assert!(near.matches(None, Value::F32(f32::MAX)));
     }
 
     #[test]
