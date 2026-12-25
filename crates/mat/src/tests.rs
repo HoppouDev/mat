@@ -1280,6 +1280,38 @@ fn unreadable_process_is_an_error_not_zero_results() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn names_that_are_not_utf8_neither_hide_nor_block_a_process() {
+    use nix::sys::mman::{MapFlags, ProtFlags, mmap};
+    use std::os::unix::ffi::OsStrExt;
+    let p = me();
+    let comm = std::fs::read("/proc/self/comm").unwrap();
+    // The kernel keeps 15 bytes, which cuts the eighth of these two-byte letters in half.
+    std::fs::write("/proc/self/comm", "\u{e9}".repeat(8)).unwrap();
+    let (cut, all) = (p.info(), processes().unwrap());
+    std::fs::write("/proc/self/comm", comm).unwrap();
+    let whole_letters = "\u{e9}".repeat(7);
+    assert!(cut.unwrap().name.starts_with(&whole_letters));
+    assert!(all.iter().any(|q| q.pid == p.pid()));
+
+    let name = format!("mat-latin-{}-", std::process::id());
+    let name = [name.as_bytes(), b"\xe9.dat"].concat();
+    let path = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(&name));
+    std::fs::write(&path, [0x42u8; 4096]).unwrap();
+    let file = File::open(&path).unwrap();
+    let page = std::num::NonZeroUsize::new(4096).unwrap();
+    let (prot, flags) = (ProtFlags::PROT_READ, MapFlags::MAP_PRIVATE);
+    // SAFETY: A new private read-only mapping that no Rust reference points into.
+    let at = unsafe { mmap(None, page, prot, flags, &file, 0).unwrap() }.as_ptr() as usize;
+    let regions = p.regions();
+    unmap_pages(at, 4096);
+    std::fs::remove_file(&path).unwrap();
+    let regions = regions.unwrap();
+    let r = regions.iter().find(|r| r.start == at).unwrap();
+    assert!(r.name.ends_with("-\u{fffd}.dat"), "{}", r.name);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn find_by_name_skips_this_process_and_reports_misses() {
     assert!(matches!(
         Process::find("no-such-process-name"),

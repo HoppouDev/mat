@@ -1,15 +1,15 @@
 //! Linux backend, which reads `/proc` and calls `process_vm_readv` and `process_vm_writev`.
 
 use std::fs::OpenOptions;
-use std::io::{self, IoSlice, IoSliceMut};
+use std::io::{self, IoSlice, IoSliceMut, Read};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use nix::errno::Errno;
 use nix::sys::uio::{RemoteIoVec, process_vm_readv, process_vm_writev};
 use nix::unistd::Pid as RawPid;
-use procfs::ProcError;
-use procfs::process::{MMPermissions, MMapPath, Process};
+use procfs::process::{MMPermissions, MMapPath, MemoryMaps, Process};
+use procfs::{FromRead, ProcError, ProcResult};
 
 use crate::error::{Error, Fatal, Result};
 use crate::{Pid, ProcessInfo, Region};
@@ -24,10 +24,19 @@ fn proc_error(pid: Pid, e: ProcError) -> Error {
     }
 }
 
+/// Returns the text of `file` in the process's `/proc` directory, with `\u{fffd}` for bytes that are not UTF-8.
+// A name can hold any bytes, and the kernel cuts a long process name even inside a letter.
+fn read_lossy(p: &Process, file: &str) -> ProcResult<String> {
+    let mut bytes = Vec::new();
+    p.open_relative(file)?.read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Returns every region in `/proc/<pid>/maps`.
 pub(crate) fn regions(pid: Pid) -> Result<Vec<Region>> {
     let maps = Process::new(pid.as_raw())
-        .and_then(|p| p.maps())
+        .and_then(|p| read_lossy(&p, "maps"))
+        .and_then(|text| MemoryMaps::from_read(text.as_bytes()))
         .map_err(|e| proc_error(pid, e))?;
     Ok(maps
         .0
@@ -166,12 +175,13 @@ pub(crate) fn process_info(pid: Pid) -> Result<ProcessInfo> {
 
 /// Returns what is known about `p`, or `None` when it exited meanwhile and has no comm left.
 fn describe(pid: Pid, p: &Process) -> Option<ProcessInfo> {
-    let comm = Path::new("/proc").join(pid.to_string()).join("comm");
-    let name = std::fs::read_to_string(comm).ok()?.trim_end().to_owned();
+    let name = read_lossy(p, "comm").ok()?.trim_end().to_owned();
+    let args = read_lossy(p, "cmdline").unwrap_or_default();
+    let args = args.split('\0').filter(|a| !a.is_empty());
     Some(ProcessInfo {
         pid,
         name,
         exe: exe_name(pid),
-        cmdline: p.cmdline().unwrap_or_default(),
+        cmdline: args.map(str::to_owned).collect(),
     })
 }
