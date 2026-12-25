@@ -2,6 +2,7 @@
 //!
 //! Older sessions are kept as `<file>.1` to `<file>.5` for `mat undo`.
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -117,6 +118,10 @@ impl Session {
             }
         }
         let ty = ty.context("header has no type=")?;
+        let snapshot = snapshot.map(|name| {
+            snapshot_beside(path, name)
+                .with_context(|| format!("{name:?} is no name mat gives a snapshot"))
+        });
         let cands = lines
             .map(|line| {
                 let (addr, v) = line.split_once(' ').context("expected `<addr> <value>`")?;
@@ -129,7 +134,7 @@ impl Session {
             start,
             ty,
             align,
-            snapshot: snapshot.map(|name| path.with_file_name(name)),
+            snapshot: snapshot.transpose()?,
             cands,
         })
     }
@@ -175,6 +180,14 @@ pub(crate) fn new_snapshot_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Returns the snapshot `name` next to the session at `path`, or `None` unless [`new_snapshot_path`] gives such names.
+// Snapshots get deleted, so a session file from someone else must not be able to name any other file.
+fn snapshot_beside(path: &Path, name: &str) -> Option<PathBuf> {
+    let is_plain = Path::new(name).file_name() == Some(OsStr::new(name));
+    let (_, n) = name.rsplit_once(".snap-")?;
+    (is_plain && n.parse::<usize>().is_ok()).then(|| path.with_file_name(name))
+}
+
 /// Returns the path of the session `n` steps back.
 fn generation(path: &Path, n: usize) -> PathBuf {
     with_suffix(path, &format!(".{n}"))
@@ -196,7 +209,7 @@ fn snapshot_of(path: &Path) -> Option<PathBuf> {
         .read_line(&mut header)
         .ok()?;
     let (_, name) = split_header(header.trim_end_matches(['\n', '\r']))?;
-    Some(path.with_file_name(name?))
+    snapshot_beside(path, name?)
 }
 
 /// Deletes `snap` unless some session in the history uses it.
@@ -261,7 +274,7 @@ mod tests {
             start: Some(123456),
             ty: ValueType::F32,
             align: Some(1),
-            snapshot: Some(with_suffix(&path, ".snap")),
+            snapshot: Some(new_snapshot_path(&path)),
             cands: vec![
                 (0x7f00_0000_1234, Value::F32(-12161.199)),
                 (16, Value::F32(f32::MIN_POSITIVE)),
@@ -351,6 +364,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         saved.unwrap();
         assert!(is_link && files == 1, "link {is_link}, {files} files");
+    }
+
+    #[test]
+    fn a_session_can_not_name_a_file_that_is_no_snapshot() {
+        let dir = std::env::temp_dir().join(format!("mat-cli-names-{}", std::process::id()));
+        let folder = dir.join("shared");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("cands.txt");
+        let files = [dir.join("notes.snap-1"), folder.join("notes.txt")];
+        let names = ["../notes.snap-1", files[0].to_str().unwrap(), "notes.txt"];
+        for name in names {
+            for file in &files {
+                std::fs::write(file, "keep").unwrap();
+            }
+            let planted = format!("# mat 2 pid=1 type=u8 snapshot={name}\n");
+            assert!(Session::parse(&planted, &path).is_err(), "{name}");
+            std::fs::write(&path, planted).unwrap();
+            std::fs::write(generation(&path, 1), "# mat 2 pid=1 type=u8\n").unwrap();
+            // Undo drops the planted session and with it the snapshot it names.
+            undo(&path).unwrap();
+            assert!(files.iter().all(|f| f.exists()), "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

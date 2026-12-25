@@ -55,6 +55,7 @@ A NaN is written as its bits in `0x` hex, because `changed` and `unchanged` comp
 Before each `scan` or `filter` the old session moves to `<file>.1` … `<file>.5` for `mat undo`, and a snapshot is deleted once no session in that history uses it.
 Files without the header (from older versions) are refused with a message to rescan.
 `scan … unknown` saves a snapshot (`<file>.snap-<n>`, in the dump format) instead of a list.
+Any other name in `snapshot=` is refused, because a session file may come from someone else and snapshots get deleted.
 Each `filter` narrows the snapshot until at most 100 000 candidates are left, then lists them in the session file.
 The session is written to `<file>.tmp` before the old one moves into the history, so a failed write keeps the previous candidates, and an unfinished snapshot is deleted.
 A permission error, an exited process, or an empty range aborts `scan`/`filter` before the file is written.
