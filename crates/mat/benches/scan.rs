@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::path::PathBuf;
 
+use mat::next::{self, Against, Query, Session, Test};
 use mat::{Cond, Pattern, Pid, Process, ScanOptions, Value, ValueType};
 
 /// Bytes in the benchmark's buffer, enough that the rest of this process does not matter.
@@ -83,4 +84,81 @@ fn changed(bencher: divan::Bencher<'_, '_>) {
     divan::black_box(&values);
     // A leftover temp dir does not affect the result.
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opens this process through the new interface.
+fn next_me() -> next::Process {
+    let pid = Pid::current().expect("this process's pid fits a Pid");
+    next::Process::open(pid).expect("a process can always open itself")
+}
+
+/// Starts a session in a file that is gone from its folder at once.
+fn session(name: &str) -> Session {
+    let path = std::env::temp_dir().join(format!("mat-bench-{name}-{}", std::process::id()));
+    let mut opts = File::options();
+    let file = opts
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path);
+    // Windows keeps the file, which does not affect the result.
+    let _ = std::fs::remove_file(&path);
+    Session::open(file.expect("the temp dir is writable")).expect("an empty file starts a session")
+}
+
+/// Finds one exact number at its natural alignment.
+#[divan::bench(sample_count = 10, sample_size = 1)]
+fn next_exact_u32(bencher: divan::Bencher<'_, '_>) {
+    let (p, values, mut s) = (next_me(), numbers(), session("exact"));
+    let query = Query::Numbers(vec![Cond::Eq(Value::U32(ABSENT))]);
+    bencher.bench_local(|| s.start(&p, &query, &next::ScanOptions::default()));
+    divan::black_box(&values);
+}
+
+/// Finds a float at every byte.
+#[divan::bench(sample_count = 10, sample_size = 1)]
+fn next_unaligned_f32(bencher: divan::Bencher<'_, '_>) {
+    let (p, values, mut s) = (next_me(), numbers(), session("unaligned"));
+    let opts = next::ScanOptions {
+        align: Some(1),
+        ..Default::default()
+    };
+    let query = Query::Numbers(vec![Cond::Eq(Value::F32(-123.456))]);
+    bencher.bench_local(|| s.start(&p, &query, &opts));
+    divan::black_box(&values);
+}
+
+/// Finds a byte pattern with a wildcard.
+#[divan::bench(sample_count = 10, sample_size = 1)]
+fn next_byte_pattern(bencher: divan::Bencher<'_, '_>) {
+    let (p, values) = (next_me(), numbers());
+    let pattern: next::Pattern = "F4 F3 ?? F1 F0 EF".parse().expect("the pattern is valid");
+    bencher.bench_local(|| next::find(&p, &pattern, &next::SearchOptions::default()));
+    divan::black_box(&values);
+}
+
+/// Takes the first step of a scan for an unknown value.
+#[divan::bench(sample_count = 5, sample_size = 1)]
+fn next_unknown(bencher: divan::Bencher<'_, '_>) {
+    let (p, values, mut s) = (next_me(), numbers(), session("unknown"));
+    let query = Query::Unknown(vec![ValueType::U32]);
+    bencher.bench_local(|| s.start(&p, &query, &next::ScanOptions::default()));
+    divan::black_box(&values);
+}
+
+/// Narrows an unknown value to those that changed, when none did.
+#[divan::bench(sample_count = 5, sample_size = 1)]
+fn next_changed(bencher: divan::Bencher<'_, '_>) {
+    let (p, values, mut s) = (next_me(), numbers(), session("changed"));
+    let query = Query::Unknown(vec![ValueType::U32]);
+    s.start(&p, &query, &next::ScanOptions::default())
+        .expect("this process stays readable");
+    bencher.bench_local(|| {
+        let changed = |_| Ok(Some(Test::Number(Cond::Changed)));
+        s.filter(&p, Against::First, changed, None)
+            .expect("this process stays readable");
+        s.undo().expect("there was a filter");
+    });
+    divan::black_box(&values);
 }

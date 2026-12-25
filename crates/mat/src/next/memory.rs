@@ -281,8 +281,23 @@ impl Holes {
         (self.readable.get(next)).is_some_and(|r| r.start <= range.start)
     }
 
-    /// Fills the bytes again from `mem`, so one buffer can serve many reads.
-    pub(crate) fn fill(&mut self, mem: &impl Memory) -> Result<()> {
+    /// Returns an empty buffer for [`Holes::refill`].
+    pub(crate) fn new() -> Self {
+        Holes {
+            at: Addr::default(),
+            bytes: Vec::new(),
+            readable: Vec::new(),
+        }
+    }
+
+    /// Reads `len` bytes at `at` into the same buffer, which saves allocating one for each piece of a scan.
+    pub(crate) fn refill(&mut self, mem: &impl Memory, at: Addr, len: usize) -> Result<()> {
+        self.at = at;
+        self.bytes.resize(len, 0);
+        self.fill(mem)
+    }
+
+    fn fill(&mut self, mem: &impl Memory) -> Result<()> {
         self.readable.clear();
         let mut from = 0;
         while from < self.bytes.len() {

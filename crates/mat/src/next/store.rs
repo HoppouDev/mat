@@ -22,7 +22,6 @@ const INDEX_MOST: u64 = 1 << 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Content {
     Dump = 1,
-    #[cfg_attr(not(test), expect(dead_code, reason = "scan sessions are added next"))]
     Session = 2,
 }
 
@@ -95,12 +94,13 @@ impl Store {
     }
 
     /// Frees all space but the index and `blocks`, once no index names the rest any more.
-    #[cfg_attr(not(test), expect(dead_code, reason = "scan sessions are added next"))]
     pub(crate) fn keep(&mut self, blocks: impl IntoIterator<Item = Range<u64>>) {
         let mut used = vec![0..HEADER_LEN, self.index.clone()];
         used.extend(blocks);
         used.retain(|r| !r.is_empty());
         used.sort_by_key(|r| r.start);
+        // Shrinking only saves space, so a file that can't shrink is left as it is.
+        let _ = self.file.set_len(used[used.len() - 1].end);
         *self.used.get_mut().unwrap_or_else(PoisonError::into_inner) = used;
     }
 
@@ -123,7 +123,6 @@ impl Store {
     }
 
     /// Reads a block that [`Store::put`] wrote.
-    #[cfg_attr(not(test), expect(dead_code, reason = "scan sessions are added next"))]
     pub(crate) fn get(&self, block: &Range<u64>) -> Result<Vec<u8>> {
         let len = block.end.saturating_sub(block.start);
         if block.end > self.file.metadata()?.len() {

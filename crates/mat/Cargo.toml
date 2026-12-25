@@ -27,6 +27,7 @@ name = "write"
 [dependencies]
 bytemuck.workspace = true
 iced-x86 = { workspace = true, optional = true }
+memchr.workspace = true
 serde = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing.workspace = true

@@ -92,6 +92,12 @@ impl Fixture {
         self
     }
 
+    /// Makes it another run of the same process.
+    pub(crate) fn started(mut self, at: u64) -> Self {
+        self.run.started = Some(at);
+        self
+    }
+
     /// Makes every read see other bytes than the one before.
     pub(crate) fn changing(mut self) -> Self {
         self.drift = Some(AtomicU8::new(0));

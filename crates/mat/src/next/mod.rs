@@ -5,6 +5,7 @@ mod batch;
 mod dump;
 mod error;
 mod expr;
+mod fields;
 #[cfg(test)]
 mod fixture;
 mod image;
@@ -12,7 +13,11 @@ mod image;
 mod live;
 mod map;
 mod memory;
+mod pattern;
+mod pieces;
 mod process;
+mod scan;
+mod search;
 mod store;
 
 #[cfg(target_os = "linux")]
@@ -27,15 +32,16 @@ pub use batch::{Batch, Results, Slot};
 pub use dump::Dump;
 pub use error::{Error, Result};
 pub use expr::{Expr, Resolved, parse_number};
+pub use fields::Fields;
 pub use map::{Backing, Map, Module, Region, Scope};
 pub use memory::{Holes, Memory, ReadAt};
+pub use pattern::{Case, Encoding, Pattern};
 pub use process::{Process, Run};
+pub use scan::{Against, Held, Hit, Kind, Query, ScanOptions, Session, Test};
+pub use search::{SearchOptions, find, find_fields, refs};
 
 /// The smallest unit memory is mapped and protected in, on every supported platform.
 pub(crate) const PAGE: u64 = 0x1000;
-
-/// Bytes of a target read at once, so huge regions don't need huge buffers.
-pub(crate) const PIECE: u64 = 1 << 20;
 
 /// Counts `n` more bytes on an optional progress, failing once it was cancelled.
 pub(crate) fn tick(progress: Option<&crate::Progress>, n: u64) -> Result<()> {

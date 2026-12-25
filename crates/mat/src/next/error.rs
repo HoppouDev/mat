@@ -116,6 +116,12 @@ pub enum Error {
     /// A bad argument, such as an empty range.
     #[error("{0}")]
     Invalid(String),
+    /// More hits than the limit of a search.
+    #[error("more than {limit} hits, so narrow the search or raise the limit")]
+    TooMany {
+        /// The limit that was passed.
+        limit: usize,
+    },
     /// A file that is no dump or session of this version.
     #[error("{0}")]
     BadFile(String),
@@ -150,6 +156,16 @@ impl Error {
     /// Maps an OS error that is not tied to an address, such as from listing regions.
     pub(crate) fn from_os(pid: Pid, e: io::Error) -> Self {
         Error::fatal(pid, &e).unwrap_or(Error::Io(e))
+    }
+}
+
+/// Conditions and values still fail with the old error.
+impl From<crate::error::Error> for Error {
+    fn from(e: crate::error::Error) -> Self {
+        match e {
+            crate::error::Error::Parse(e) => Error::Parse(e),
+            e => Error::Invalid(e.to_string()),
+        }
     }
 }
 

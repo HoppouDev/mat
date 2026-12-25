@@ -4,8 +4,9 @@ use std::fs::File;
 use std::ops::Range;
 use std::path::Path;
 
+use super::pieces::{Piece, pieces};
 use super::store::{Content, Decoder, Encoder, Store, damaged};
-use super::{Addr, Backing, Error, Memory, PIECE, ReadAt, Region, Result, Run, Scope, Width, tick};
+use super::{Addr, Backing, Error, Memory, ReadAt, Region, Result, Run, Scope, Width, tick};
 use crate::{Pid, Progress};
 
 /// Consecutive readable bytes, and where the file has them.
@@ -53,7 +54,7 @@ impl Dump {
         }
         let mut parts: Vec<Part> = Vec::new();
         for r in &regions {
-            for (range, is_zero) in pieces(mem, r)? {
+            for Piece { range, is_zero } in pieces(mem, r, 0)? {
                 let len = range.end - range.start;
                 if is_zero {
                     parts.push(Part {
@@ -180,53 +181,6 @@ impl Memory for Dump {
         found.extend((at < range.end).then_some(at..range.end));
         Ok(Some(found))
     }
-}
-
-/// Untouched memory shorter than this is read like the rest, so the parts stay few.
-const ZEROS_LEAST: u64 = 16 * super::PAGE;
-
-/// Splits a region into pieces to read and longer stretches that were never touched and are zeros.
-pub(crate) fn pieces(mem: &impl Memory, r: &Region) -> Result<Vec<(Range<Addr>, bool)>> {
-    let touched = match r.backing {
-        Backing::Private if !r.shared => mem.touched(r.start..r.end)?,
-        _ => None,
-    };
-    let mut found = Vec::new();
-    let mut read = |range: Range<Addr>| {
-        let mut at = range.start;
-        while at < range.end {
-            let end = at.saturating_add(PIECE).min(range.end);
-            found.push((at..end, false));
-            at = end;
-        }
-    };
-    let Some(touched) = touched else {
-        read(r.start..r.end);
-        return Ok(found);
-    };
-    // Joins touched ranges with only a short gap between them.
-    let mut busy: Vec<Range<Addr>> = Vec::new();
-    for t in touched {
-        let before = busy.last().map_or(r.start, |last| last.end);
-        let t = t.start.max(before)..t.end.min(r.end);
-        let is_near = t.start - before < ZEROS_LEAST;
-        match busy.last_mut() {
-            Some(last) if is_near => last.end = t.end,
-            None if is_near => busy.push(r.start..t.end),
-            _ => busy.push(t),
-        }
-    }
-    let mut at = r.start;
-    let mut zeros = Vec::new();
-    for t in busy {
-        zeros.extend((at < t.start).then_some(at..t.start));
-        at = t.end;
-        read(t);
-    }
-    zeros.extend((at < r.end).then_some(at..r.end));
-    found.extend(zeros.into_iter().map(|z| (z, true)));
-    found.sort_by_key(|(range, _)| range.start);
-    Ok(found)
 }
 
 /// Writes the readable bytes of `range` to `store` and adds where they are to `parts`.

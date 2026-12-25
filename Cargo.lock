@@ -257,6 +257,7 @@ dependencies = [
  "bytemuck",
  "divan",
  "iced-x86",
+ "memchr",
  "nix",
  "procfs",
  "serde",
