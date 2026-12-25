@@ -22,12 +22,16 @@ Code built only for Windows (`cfg(windows)`) follows the [Windows hard rules](#h
    `mat` never attaches to, stops, or traces a process.
    Never call `ptrace` (`PTRACE_ATTACH`, `PTRACE_SEIZE`, `PTRACE_INTERRUPT`, `PTRACE_POKE*`, or any other request), never send `SIGSTOP`/`SIGTRAP` to a target, and never add a dependency that does, such as a debugger, breakpoint, or code-injection crate.
    This also applies to your own actions: do not run `gdb`, `lldb`, `strace`, `ltrace`, `perf` or similar tools against any process.
-3. **Only `process_vm_readv`/`process_vm_writev`, `/proc` reads, and `/proc/<pid>/mem` writes in `patch_bytes`.**
+3. **Only `process_vm_readv`/`process_vm_writev`, `/proc` reads and two read-only queries, and `/proc/<pid>/mem` writes in `patch_bytes`.**
    Memory is read with `process_vm_readv` and written with `process_vm_writev`, except that `patch_bytes` writes through `/proc/<pid>/mem`.
    Region info comes from `/proc/<pid>/maps` via `procfs`.
+   One mapping may also be looked up with the `PROCMAP_QUERY` ioctl on `/proc/<pid>/maps`, and the pages the target has touched with the `PAGEMAP_SCAN` ioctl on `/proc/<pid>/pagemap`.
+   Both files are opened read-only and closed before the call returns, and no other ioctl is allowed.
+   `PAGEMAP_SCAN` never gets the flag `PM_SCAN_WP_MATCHING`, because it write-protects the target's pages.
+   Never write `/proc/<pid>/clear_refs`, because it changes the target's page tables.
    Never read through `/proc/<pid>/mem`, and never move another read or write onto it, because it is a second way into the target that only `patch_bytes` guards.
 4. **Never commit memory dumps.**
-   Dump files (`*.bin`) contain a live process's memory, which can include session tokens, credentials, and personal data.
+   Dump and session files (`*.bin`, `*.mat`) contain a live process's memory, which can include session tokens, credentials, and personal data.
    Do not `git add` them, upload them, or paste their contents anywhere outside this machine.
 
 If you are unsure whether a change violates a rule, treat it as a violation.
@@ -57,17 +61,19 @@ If a task cannot be done within them, stop and say so instead of working around 
    Never enable `SeDebugPrivilege` or any other privilege with `AdjustTokenPrivileges`.
    If access is denied, tell the user what is needed.
    This also applies to your own actions: do not run `x64dbg`, WinDbg, `cdb`, `winedbg`, Cheat Engine, API Monitor, or similar tools against any process.
-4. **Only `ReadProcessMemory`/`WriteProcessMemory`, `VirtualQueryEx`, and module queries.**
+4. **Only `ReadProcessMemory`/`WriteProcessMemory`, `VirtualQueryEx`, and module, name and start time queries.**
    Memory is read with `ReadProcessMemory` and written with `WriteProcessMemory`.
    Region info comes from `VirtualQueryEx`.
    Module names and bases come from `EnumProcessModulesEx`, `GetModuleFileNameExW` or `GetMappedFileNameW`, and module sizes from the in-memory PE header.
+   Process names come from `CreateToolhelp32Snapshot` with only the flag `TH32CS_SNAPPROCESS`, and its handle is closed before the call returns.
+   Start times come from `GetProcessTimes` on the handle opened for reading.
    Win32 calls go through the `windows-sys` crate.
    Do not call `NtReadVirtualMemory`/`NtWriteVirtualMemory` or make direct syscalls, which bypass the checks above.
 5. **Tests touch only their own process.**
    Windows tests, including those run under Wine, read and write only the test process's own memory.
    They may change page protections and allocate memory in their own process to set up cases, but never in another process.
 6. **Never commit memory dumps.**
-   Dump files (`*.bin`) contain a live process's memory, which can include session tokens, credentials, and personal data.
+   Dump and session files (`*.bin`, `*.mat`) contain a live process's memory, which can include session tokens, credentials, and personal data.
    Do not `git add` them, upload them, or paste their contents anywhere outside this machine.
 
 If you are unsure whether a change violates a rule, treat it as a violation.
