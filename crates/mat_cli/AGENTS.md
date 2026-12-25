@@ -39,6 +39,7 @@ Wherever an address is taken, it is an address expression such as `0x7f00`, `mod
 | `mat completions <shell>` | Print a shell completion script |
 
 `--json` (any position) prints results as JSON on stdout, and logs always go to stderr.
+Results are printed through `output.rs`, which escapes control characters, because names come from other processes and a terminal obeys the sequences in them.
 `--ptr-size 4|8` overrides the detected pointer width.
 Scans cover writable memory by default, `--all-regions` adds read-only memory and `--module <name>` limits a scan to one module.
 `--align 1` finds values that are not aligned to their size, and `--tolerance` turns `eq` on floats into a range.

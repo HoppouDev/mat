@@ -1,5 +1,6 @@
 //! Printing results as text or as JSON.
 
+use std::borrow::Cow;
 use std::fmt::Arguments;
 use std::io::{ErrorKind, Write};
 use std::path::Path;
@@ -49,11 +50,30 @@ pub(crate) fn hexdump(base: usize, data: &[u8], runs: &[(usize, usize)]) {
     }
 }
 
+/// Returns `text` with control characters other than `kept` as escapes such as `\u001b`, which JSON reads back.
+// Names come from other processes, which could otherwise fake lines of output or send commands to the terminal.
+fn escaped(text: &str, kept: Option<char>) -> Cow<'_, str> {
+    let is_hidden = |c: char| c.is_control() && Some(c) != kept;
+    if !text.contains(is_hidden) {
+        return Cow::Borrowed(text);
+    }
+    let shown = text.chars().map(|c| match is_hidden(c) {
+        true => format!("\\u{:04x}", c as u32),
+        false => c.to_string(),
+    });
+    Cow::Owned(shown.collect())
+}
+
 /// Prints one line to stdout, for [`outln`].
+pub(crate) fn print_line(line: Arguments<'_>) {
+    print(&escaped(&line.to_string(), None));
+}
+
+/// Prints `text` and a newline to stdout.
 ///
 /// A reader that has seen enough, such as `head`, closes the pipe, which ends the command quietly.
-pub(crate) fn print_line(line: Arguments<'_>) {
-    if let Err(e) = writeln!(std::io::stdout().lock(), "{line}") {
+fn print(text: &str) {
+    if let Err(e) = writeln!(std::io::stdout().lock(), "{text}") {
         if e.kind() == ErrorKind::BrokenPipe {
             std::process::exit(0);
         }
@@ -79,7 +99,8 @@ pub(crate) fn joined(vals: &[Value]) -> String {
 
 /// Prints `v` as indented JSON.
 pub(crate) fn print_json(v: &Json) {
-    outln!("{v:#}");
+    // The layout has line breaks, and those inside strings are escaped already.
+    print(&escaped(&format!("{v:#}"), Some('\n')));
 }
 
 /// Runs `f` with a progress that is logged to stderr each second until `f` returns.
@@ -129,4 +150,24 @@ pub(crate) fn report(s: &Session, path: &Path, format: Format) -> anyhow::Result
         tracing::info!("{count} {} {kind} in {}", s.ty, path.display());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_characters_are_printed_as_escapes() {
+        let plain = "0x7f00  my m\u{f6}dule.dll+0x10";
+        assert!(matches!(escaped(plain, None), Cow::Borrowed(s) if s == plain));
+        // A second line, a terminal title and the one-character form of an escape sequence.
+        let name = "x\n 1 app\u{1b}]0;t\u{7}\u{9b}2J";
+        let shown = escaped(name, None);
+        assert_eq!(shown, r"x\u000a 1 app\u001b]0;t\u0007\u009b2J");
+        let json = json!({"name": name, "exe": "app"});
+        let text = format!("{json:#}");
+        let shown = escaped(&text, Some('\n'));
+        assert!(!shown.contains(|c: char| c.is_control() && c != '\n'));
+        assert_eq!(shown.parse::<Json>().unwrap(), json);
+    }
 }

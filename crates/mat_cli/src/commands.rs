@@ -462,7 +462,8 @@ pub(crate) fn makesig(ctx: &Ctx, a: &MakesigArgs) -> anyhow::Result<()> {
     }
     for (s, command) in rows {
         let label = module_label(&mods, s.anchor).unwrap_or_else(|| hex(s.anchor));
-        outln!("{label}  {}\n  {command}", s.pattern);
+        outln!("{label}  {}", s.pattern);
+        outln!("  {command}");
     }
     Ok(())
 }
