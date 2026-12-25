@@ -18,6 +18,10 @@ name = "filter"
 
 [[bench]]
 harness = false
+name = "scan"
+
+[[bench]]
+harness = false
 name = "write"
 
 [dependencies]
