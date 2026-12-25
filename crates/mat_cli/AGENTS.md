@@ -10,6 +10,7 @@ Anything that touches the target process goes through the [`mat` library](../mat
 
 `<target>` is a pid or a process name.
 Linux matches the command name, the executable's file name and `argv[0]`'s file name, and a name that matches several processes is an error listing their pids.
+A process that has exited does not count, even while its parent has not collected it yet.
 Finding a process by name is Linux-only for now: Windows needs `CreateToolhelp32Snapshot`, which its hard rules do not allow yet.
 Wherever an address is taken, it is an address expression such as `0x7f00`, `module.dll+0x10` or `[[module.dll+0x10]+0x8]+0x48`.
 

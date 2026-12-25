@@ -36,7 +36,7 @@ impl ProcessInfo {
 
 /// Returns every process this platform lists.
 ///
-/// Processes that exit while listing are left out.
+/// Processes that have exited are left out, even while their parent has not collected them yet.
 ///
 /// # Errors
 ///

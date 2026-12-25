@@ -1312,6 +1312,21 @@ fn names_that_are_not_utf8_neither_hide_nor_block_a_process() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn an_exited_process_is_not_listed_before_its_parent_collects_it() {
+    use nix::sys::wait::{Id, WaitPidFlag, waitid};
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let pid = Pid::new(child.id() as i32).unwrap();
+    // Waits for the exit and leaves the child uncollected.
+    let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT;
+    waitid(Id::Pid(nix::unistd::Pid::from_raw(pid.as_raw())), flags).unwrap();
+    let (all, info) = (processes(), sys::process_info(pid));
+    child.wait().unwrap();
+    assert!(all.unwrap().iter().all(|p| p.pid != pid));
+    assert!(matches!(info, Err(Error::Gone { .. })), "{info:?}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn find_by_name_skips_this_process_and_reports_misses() {
     assert!(matches!(
         Process::find("no-such-process-name"),

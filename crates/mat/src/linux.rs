@@ -173,8 +173,12 @@ pub(crate) fn process_info(pid: Pid) -> Result<ProcessInfo> {
     describe(pid, &p).ok_or(Error::Gone { pid })
 }
 
-/// Returns what is known about `p`, or `None` when it exited meanwhile and has no comm left.
+/// Returns what is known about `p`, or `None` when it has exited.
 fn describe(pid: Pid, p: &Process) -> Option<ProcessInfo> {
+    // An exited process keeps its name until its parent collects it, but has no memory to read.
+    if !p.is_alive() {
+        return None;
+    }
     let name = read_lossy(p, "comm").ok()?.trim_end().to_owned();
     let args = read_lossy(p, "cmdline").unwrap_or_default();
     let args = args.split('\0').filter(|a| !a.is_empty());
