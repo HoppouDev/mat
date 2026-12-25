@@ -56,6 +56,7 @@ An error from writing the dump file aborts the dump.
 `ScanOptions` picks the `Scope` (writable regions by default, all readable regions, or one module's image) and the alignment (the value's size by default).
 Scans and pattern searches run one region per thread and return hits in address order.
 Reads overlap by the value or pattern length, so nothing straddling a 1 MiB read is missed.
+Pages freed or protected since the regions were listed are read around, even a region's first one, and only a mapped file or device whose first page is unreadable is skipped whole.
 An unknown-value scan starts with `Process::dump` over the scan's scope and narrows with `filter_snapshot`, which writes only the runs of slots that still match, so millions of candidates stay compact.
 `find_pattern` and `find_signature` take a `Pattern` (hex bytes with `??` wildcards, exact bytes, or UTF-16 text).
 `rip_target` follows an x86-64 RIP-relative operand.

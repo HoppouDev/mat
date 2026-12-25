@@ -79,16 +79,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What [`read_chunk`] does when the first page is unreadable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FirstPage {
-    /// Fails the whole read, so a region like [vvar] is skipped after two syscalls.
+    /// Fails the whole read, so a large device mapping is skipped after two syscalls.
     MustRead,
     /// Reads around it like any other hole.
     MayFail,
 }
 
 impl FirstPage {
-    /// Returns [`FirstPage::MustRead`] for the first piece of a region.
-    fn at(addr: usize, start: usize) -> Self {
-        if addr == start {
+    /// Returns [`FirstPage::MustRead`] for the first piece of a region that maps a file or device.
+    // Other memory can lose its first page while a scan runs, which must not hide the rest of the region.
+    fn at(addr: usize, r: &Region) -> Self {
+        if addr == r.start && r.path.is_some() {
             FirstPage::MustRead
         } else {
             FirstPage::MayFail
@@ -152,20 +153,19 @@ pub(crate) fn read_chunk(p: &Process, addr: usize, len: usize, first: FirstPage)
     Ok((buf, ok))
 }
 
-/// Reads [start, end) in [`CHUNK`] pieces, calling `f` for each readable run, and returns the bytes read.
+/// Reads `r` in [`CHUNK`] pieces, calling `f` for each readable run, and returns the bytes read.
 ///
-/// It fails only if the first byte is unreadable, the process is gone, `progress` was cancelled or `f` fails.
+/// It fails only if `r` maps a file or device whose first page is unreadable, the process is gone, `progress` was cancelled or `f` fails.
 pub(crate) fn read_region(
     p: &Process,
-    start: usize,
-    end: usize,
+    r: &Region,
     progress: Option<&Progress>,
     mut f: impl FnMut(usize, &[u8]) -> Result<()>,
 ) -> Result<usize> {
-    let (mut addr, mut total) = (start, 0);
-    while addr < end {
-        let len = CHUNK.min(end - addr);
-        let (buf, ok) = read_chunk(p, addr, len, FirstPage::at(addr, start))?;
+    let (mut addr, mut total) = (r.start, 0);
+    while addr < r.end {
+        let len = CHUNK.min(r.end - addr);
+        let (buf, ok) = read_chunk(p, addr, len, FirstPage::at(addr, r))?;
         for (from, to) in ok {
             f(addr + from, &buf[from..to])?;
             total += to - from;
@@ -191,7 +191,7 @@ pub(crate) fn read_windows(
     while addr < r.end {
         let step = CHUNK.min(r.end - addr);
         let len = (step + overlap).min(r.end - addr);
-        let (buf, ok) = read_chunk(p, addr, len, FirstPage::at(addr, r.start))?;
+        let (buf, ok) = read_chunk(p, addr, len, FirstPage::at(addr, r))?;
         for (from, to) in ok.into_iter().filter(|&(from, _)| from < step) {
             f(addr + from, &buf[from..to], (step - from).min(to - from))?;
         }
@@ -422,7 +422,7 @@ impl Process {
         progress::start(opts.progress(), region_bytes(&regions));
         let hits = self.par_regions(&regions, |r| {
             let mut hits = Vec::new();
-            read_region(self, r.start, r.end, opts.progress(), |base, buf| {
+            read_region(self, r, opts.progress(), |base, buf| {
                 let before = hits.len();
                 for (i, b) in buf.chunks_exact(size).enumerate() {
                     let v = decode_ptr(b);

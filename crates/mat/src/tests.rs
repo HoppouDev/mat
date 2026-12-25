@@ -797,11 +797,12 @@ fn three_pages() -> usize {
     p.as_ptr() as usize
 }
 
+/// Makes one page of [`three_pages`] unreadable.
 #[cfg(target_os = "linux")]
-fn hide_middle(base: usize) {
+fn hide_page(page: usize) {
     use nix::sys::mman::{ProtFlags, mprotect};
-    let p = std::ptr::NonNull::new((base + 4096) as *mut std::ffi::c_void).unwrap();
-    // SAFETY: The pages belong to this test's own mapping and hold no Rust data.
+    let p = std::ptr::NonNull::new(page as *mut std::ffi::c_void).unwrap();
+    // SAFETY: The page belongs to this test's own mapping and holds no Rust data.
     unsafe { mprotect(p, 4096, ProtFlags::PROT_NONE).unwrap() };
 }
 
@@ -849,12 +850,13 @@ fn three_pages() -> usize {
     p as usize
 }
 
+/// Makes one page of [`three_pages`] unreadable.
 #[cfg(windows)]
-fn hide_middle(base: usize) {
+fn hide_page(page: usize) {
     use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
-    let middle = (base + 4096) as *mut std::ffi::c_void;
     // SAFETY: This test created it and nothing uses it afterwards.
-    assert_ne!(unsafe { VirtualFree(middle, 4096, MEM_DECOMMIT) }, 0);
+    let freed = unsafe { VirtualFree(page as *mut _, 4096, MEM_DECOMMIT) };
+    assert_ne!(freed, 0);
 }
 
 #[cfg(windows)]
@@ -943,11 +945,9 @@ fn data_view_of_the_exe_is_not_part_of_its_module() {
     assert!((md.base..md.end).contains(&(PTR_DATA.as_ptr() as usize)));
 }
 
-#[test]
-fn reads_continue_past_a_hole_in_a_region() {
-    let p = me();
-    let base = three_pages();
-    let r = Region {
+/// The region of [`three_pages`] at `base`, as listed before any page was hidden.
+fn three_page_region(base: usize) -> Region {
+    Region {
         start: base,
         end: base + 3 * 4096,
         readable: true,
@@ -956,7 +956,43 @@ fn reads_continue_past_a_hole_in_a_region() {
         shared: false,
         path: None,
         name: String::new(),
+    }
+}
+
+#[test]
+fn a_region_that_lost_its_first_page_is_still_searched() {
+    let p = me();
+    let base = three_pages();
+    let mut r = three_page_region(base);
+    let needle = Pattern::bytes(b"behind the freed page");
+    p.write_bytes(base + 4096 + 8, b"behind the freed page")
+        .unwrap();
+    hide_page(base);
+    // Older Wine reads its own freed pages, which leaves no hole to test.
+    if p.read_bytes(base, 1).is_ok() {
+        eprintln!("first page still readable here, skipping");
+        unmap_pages(base, 3 * 4096);
+        return;
+    }
+    let find = |r: &Region| {
+        let regions = std::slice::from_ref(r);
+        p.find_in(&needle, regions, &ScanOptions::default())
+            .unwrap()
     };
+    assert_eq!(find(&r), [base + 4096 + 8]);
+    let read = |r: &Region| scan::read_region(&p, r, None, |_, _| Ok(()));
+    assert_eq!(read(&r).unwrap(), 8192);
+    // A device mapping can be large and unreadable as a whole, so it is given up at once.
+    r.path = Some("/dev/device".into());
+    assert!(matches!(read(&r), Err(Error::Unreadable { .. })));
+    unmap_pages(base, 3 * 4096);
+}
+
+#[test]
+fn reads_continue_past_a_hole_in_a_region() {
+    let p = me();
+    let base = three_pages();
+    let r = three_page_region(base);
     let dir = std::env::temp_dir().join(format!("mat-hole-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (before, after, dump) = (dir.join("before"), dir.join("after"), dir.join("dump"));
@@ -967,7 +1003,7 @@ fn reads_continue_past_a_hole_in_a_region() {
         None,
     )
     .unwrap();
-    hide_middle(base);
+    hide_page(base + 4096);
     // Older Wine reads its own freed pages, which leaves no hole to test.
     if p.read_bytes(base + 4096, 1).is_ok() {
         eprintln!("middle page still readable here, skipping");
@@ -977,7 +1013,7 @@ fn reads_continue_past_a_hole_in_a_region() {
     }
 
     let mut runs = Vec::new();
-    let n = scan::read_region(&p, r.start, r.end, None, |a, b| {
+    let n = scan::read_region(&p, &r, None, |a, b| {
         runs.push((a, b.len()));
         Ok(())
     })

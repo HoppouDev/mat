@@ -48,7 +48,7 @@ impl Process {
         for r in regions {
             // The open record's header position, start and end, so a hole starts a new record.
             let mut rec: Option<(u64, usize, usize)> = None;
-            let read = scan::read_region(self, r.start, r.end, progress, |addr, buf| {
+            let read = scan::read_region(self, r, progress, |addr, buf| {
                 if rec.is_none_or(|(_, _, end)| end != addr) {
                     finish(out, rec.take())?;
                     rec = Some((out.stream_position()?, addr, addr));
@@ -76,7 +76,7 @@ impl Process {
                     total += n;
                 }
                 Err(e @ Error::Unreadable { .. }) => {
-                    // Regions such as [vvar] and guard pages.
+                    // Device mappings are often readable only by the program itself.
                     tracing::warn!("{:#x}-{:#x} {}: {e}", r.start, r.end, r.name);
                 }
                 Err(e) => return Err(e),

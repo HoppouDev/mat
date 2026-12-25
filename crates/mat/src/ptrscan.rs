@@ -223,39 +223,33 @@ impl Process {
         let (lowest, highest) = (keys[0].0, keys[keys.len() - 1].0);
         self.par_regions(regions, |r| {
             let mut hits = Vec::new();
-            read_region(
-                self,
-                r.start,
-                r.end,
-                opts.progress.as_deref(),
-                |base, buf| {
-                    for (i, b) in buf.chunks_exact(size).enumerate() {
-                        let v = decode_ptr(b);
-                        let reach = v.saturating_add(opts.max_offset);
-                        if v > highest || reach < lowest {
-                            continue;
-                        }
-                        let lo = keys.partition_point(|&(a, _)| a < v);
-                        let hi = keys.partition_point(|&(a, _)| a <= reach);
-                        let at = base + i * size;
-                        let skip = |mods| module_offset(mods, at).is_none();
-                        if lo == hi || search.statics.is_some_and(skip) {
-                            continue;
-                        }
-                        if exceeds(search.found, hi - lo, opts.max_pointers) {
-                            return Err(Error::TooManyPointers {
-                                limit: opts.max_pointers,
-                                level: search.level,
-                            });
-                        }
-                        hits.extend(keys[lo..hi].iter().map(|&(a, parent)| {
-                            let off = a - v;
-                            (at, Link { off, parent })
-                        }));
+            read_region(self, r, opts.progress.as_deref(), |base, buf| {
+                for (i, b) in buf.chunks_exact(size).enumerate() {
+                    let v = decode_ptr(b);
+                    let reach = v.saturating_add(opts.max_offset);
+                    if v > highest || reach < lowest {
+                        continue;
                     }
-                    Ok(())
-                },
-            )?;
+                    let lo = keys.partition_point(|&(a, _)| a < v);
+                    let hi = keys.partition_point(|&(a, _)| a <= reach);
+                    let at = base + i * size;
+                    let skip = |mods| module_offset(mods, at).is_none();
+                    if lo == hi || search.statics.is_some_and(skip) {
+                        continue;
+                    }
+                    if exceeds(search.found, hi - lo, opts.max_pointers) {
+                        return Err(Error::TooManyPointers {
+                            limit: opts.max_pointers,
+                            level: search.level,
+                        });
+                    }
+                    hits.extend(keys[lo..hi].iter().map(|&(a, parent)| {
+                        let off = a - v;
+                        (at, Link { off, parent })
+                    }));
+                }
+                Ok(())
+            })?;
             Ok(hits)
         })
     }
