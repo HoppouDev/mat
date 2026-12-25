@@ -78,6 +78,12 @@ fn read_tools() -> Vec<Json> {
             &["target", "module"],
         ),
         tool(
+            "list_classes",
+            "List the classes a Mono (such as Unity) or .NET 9 or later program has loaded, with their assembly and the size of an object.",
+            &json!({"target": target(), "name": {"type": "string", "description": "Only names that contain this, in any case"}, "offset": offset(), "limit": limit()}),
+            &["target"],
+        ),
+        tool(
             "list_regions",
             "List a process's readable memory regions with permissions and mapped file.",
             &json!({"target": target(), "writable_only": {"type": "boolean"}, "offset": offset(), "limit": limit()}),
@@ -175,6 +181,14 @@ fn pointer_tools() -> Vec<Json> {
             &json!({"target": target(), "address": addr(), "max_offset": {"type": "integer", "description": "Default 0x1000"},
                    "scope": scope(), "offset": offset(), "limit": limit()}),
             &["target", "address"],
+        ),
+        tool(
+            "find_objects",
+            "Find the objects of exactly one class of a Mono or .NET program, which inspect shows by their fields.",
+            &json!({"target": target(), "assembly": {"type": "string", "description": "The assembly's name, such as Assembly-CSharp"},
+                   "class": {"type": "string", "description": "The class's name with its namespace, as list_classes gives it"},
+                   "offset": offset(), "limit": limit()}),
+            &["target", "assembly", "class"],
         ),
         tool(
             "pointer_scan",
@@ -315,6 +329,7 @@ impl Tools {
             "list_processes" => list_processes(allow, args),
             "list_modules" => list_modules(allow, args),
             "list_symbols" => list_symbols(allow, args),
+            "list_classes" => list_classes(allow, args),
             "list_regions" => list_regions(allow, args),
             "read_memory" => read_memory(allow, args),
             "read_values" => read_values(allow, args),
@@ -326,6 +341,7 @@ impl Tools {
             "scan_results" => self.scan_results(args),
             "find" => find(allow, args, progress),
             "find_refs" => find_refs(allow, args, progress),
+            "find_objects" => find_objects(allow, args, progress),
             "pointer_scan" => self.pointer_scan(args, progress),
             "pointer_verify" => self.pointer_verify(args, progress),
             "disassemble" => disassemble(allow, args),
@@ -763,6 +779,21 @@ fn list_symbols(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     Ok(json!({"module": module, "total": found.len(), "symbols": rows}))
 }
 
+/// Lists the classes of a Mono or .NET program.
+fn list_classes(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
+    let (offset, limit) = page(args)?;
+    let part = optional_text(args, "name")?
+        .unwrap_or_default()
+        .to_lowercase();
+    let target = open(allow, args)?;
+    let mut found = mat::classes(&target, &target.map()?)?;
+    found.retain(|c| c.name.to_lowercase().contains(&part));
+    let rows: Vec<Json> = (found.iter().skip(offset).take(limit))
+        .map(|c| json!({"assembly": c.assembly, "name": c.name, "size": c.size}))
+        .collect();
+    Ok(json!({"total": found.len(), "classes": rows}))
+}
+
 /// Lists readable regions.
 fn list_regions(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
@@ -989,6 +1020,20 @@ fn find_refs(allow: &Allow, args: &Json, progress: &Progress) -> anyhow::Result<
         })
         .collect();
     Ok(json!({"total": hits.len(), "refs": rows}))
+}
+
+/// Finds the objects of a class.
+fn find_objects(allow: &Allow, args: &Json, progress: &Progress) -> anyhow::Result<Json> {
+    let (offset, limit) = page(args)?;
+    let (assembly, class) = (text(args, "assembly")?, text(args, "class")?);
+    let target = open(allow, args)?;
+    let opts = SearchOptions {
+        progress: Some(progress),
+        ..Default::default()
+    };
+    let found = mat::objects(&target, &target.map()?, assembly, class, &opts)?;
+    let shown: Vec<Addr> = found.iter().copied().skip(offset).take(limit).collect();
+    Ok(json!({"total": found.len(), "objects": shown}))
 }
 
 /// Returns the module named in `args`, else the one containing `at`.

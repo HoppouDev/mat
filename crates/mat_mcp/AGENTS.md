@@ -53,6 +53,7 @@ Numbers may also come as decimal or `0x` strings.
 | `list_processes` | `Process::list` |
 | `list_modules` | `Map::modules` |
 | `list_symbols` | `symbols` |
+| `list_classes` | `classes` |
 | `list_regions` | `Memory::regions` |
 | `read_memory` | `Memory::read_holes` |
 | `read_values` | `Resolver::resolve`, `Memory::read_values` |
@@ -64,6 +65,7 @@ Numbers may also come as decimal or `0x` strings.
 | `scan_results` | `Session::page`, `Session::now` |
 | `find` | `find`, `Resolve::follow` |
 | `find_refs` | `refs` |
+| `find_objects` | `objects` |
 | `pointer_scan` | `ChainSearch` (keeps every chain) |
 | `pointer_verify` | `verify_chains` on the kept or given chains |
 | `disassemble` | `disassemble` |

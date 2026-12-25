@@ -477,3 +477,16 @@ fn symbols_are_listed_and_can_be_addresses() {
     let led = s.ok("resolve", json!({"address": expr}));
     assert_eq!(led["address"], symbol["address"], "{found}");
 }
+
+#[test]
+fn a_program_without_a_runtime_has_no_classes_or_objects() {
+    let mut s = Live::start();
+    let found = s.ok("list_classes", json!({}));
+    assert_eq!(found, json!({"total": 0, "classes": []}));
+    let args = json!({"assembly": "Assembly-CSharp", "class": "Game.Player"});
+    let (refused, is_error) = s.call("find_objects", args);
+    assert!(
+        is_error && refused.to_string().contains("no module named"),
+        "{refused}"
+    );
+}
