@@ -7,7 +7,7 @@ Do not add a write tool until the user has extended rule 1 to `mat_mcp`.
 ## Scope
 
 The `mat-mcp` binary is an MCP server over stdio for the [`mat` library](../mat/AGENTS.md).
-`main.rs` sets up logging, `allow.rs` holds which processes the user allowed, `rpc.rs` speaks the protocol, `tools.rs` holds one schema and one handler function per tool and `search.rs` keeps the scan between calls.
+`main.rs` sets up logging, `allow.rs` holds which processes and dumps the user allowed, `rpc.rs` speaks the protocol, and `tools.rs` holds one schema and one handler function per tool.
 Anything that touches the target process goes through the library.
 
 ## Protocol
@@ -36,33 +36,35 @@ Numbers may also come as decimal or `0x` strings.
 
 ## Limits
 
-- The user names the processes a client may read with `--allow <pid or name>` when the server starts, or passes `--allow-any`.
+- The user names what a client may read with `--allow <pid, name or @dump file>` when the server starts, or passes `--allow-any` for every process.
   Every tool opens its target through `Allow::open`, which refuses the others, and `list_processes` leaves them out.
   A refusal reads the same whether or not such a process runs, so a client can't probe for them.
   A pid counts for the run that was alive at the start, and a name for every process that has it.
-  Windows can't tell runs of a program apart yet, so there a pid stays allowed when the same program gets it again, but not when another one does.
+  A dump counts by its file as the user wrote it, also with `--allow-any`, so a client can't open or probe for other files.
+  A scan of a dump is filtered in that dump, never in the process it came from.
 - A call returns at most 4096 bytes of target memory, counting raw bytes, typed values, inspect text and disassembled code (15 bytes per instruction asked for).
-  Addresses and pointer chains don't count.
+  Addresses, pointer chains and the names of modules, symbols and classes don't count.
 - Lists default to 50 entries and return at most 1000, with the total count.
 - There is no dump tool, because a dump is only useful for its contents, which hard rule 4 keeps on this machine.
 - `list_processes` leaves out command lines, which can hold secrets.
 
 | Tool | Library call |
 | --- | --- |
-| `list_processes` | `processes()` |
-| `list_modules` | `modules()` |
-| `list_regions` | `readable_regions()` |
-| `read_memory` | `read_runs` |
-| `read_values` | `resolve_cached`, `read_bytes` |
-| `resolve` | `resolve` |
+| `list_processes` | `Process::list` |
+| `list_modules` | `Map::modules` |
+| `list_symbols` | `symbols` |
+| `list_regions` | `Memory::regions` |
+| `read_memory` | `Memory::read_holes` |
+| `read_values` | `Resolver::resolve`, `Memory::read_values` |
+| `resolve` | `Expr::resolve` |
 | `inspect` | `inspect` |
-| `scan_start` | `scan`, `snapshot` |
-| `scan_filter` | `filter`, `filter_snapshot` |
-| `scan_undo` | (search) |
-| `scan_results` | `read_values` |
-| `find` | `find_pattern`, `resolve_match` |
+| `scan_start` | `Session::start` |
+| `scan_filter` | `Session::filter` |
+| `scan_undo` | `Session::undo` |
+| `scan_results` | `Session::page`, `Session::now` |
+| `find` | `find`, `Resolve::follow` |
 | `find_refs` | `refs` |
-| `pointer_scan` | `pointer_scan` (keeps every chain) |
+| `pointer_scan` | `ChainSearch` (keeps every chain) |
 | `pointer_verify` | `verify_chains` on the kept or given chains |
 | `disassemble` | `disassemble` |
 | `find_code_refs` | `code_refs` |
@@ -73,17 +75,14 @@ The cap limits what a call returns, not what it reads, so `make_signature` and `
 `make_signature` returns only signatures the library verified, each with the `rip` or `abs` that `find` needs to resolve the address again after a restart or rebuild.
 `mat_mcp` enables the library's `disasm` and `serde` features explicitly, and on non-x86 hosts these three tools return the library's `Unsupported` error.
 
-## Search
+## Scan
 
-The scan lives in memory, like the CLI's session file: the current step and five to undo, each a candidate list or a snapshot file.
-`filter` borrows the current step's list, so steps are never copied, and a snapshot becomes a list once at most 100 000 candidates are left.
-A new scan drops the steps of the one before it.
+The scan is the library's `Session` in a temporary file (`Session::temporary`), which only the user can read and which is gone with the server, even when it is killed.
+On Unix it is in `/var/tmp`, or in `TMPDIR` if that is set, because it can grow as large as the target's writable memory and `/tmp` is often kept in memory itself.
+A new scan replaces the one before it.
 A call that fails or is cancelled changes neither the scan nor the kept chains, and `pointer_verify` also keeps them when none leads to the address, since the address may be wrong.
-A filter refuses a process that is not the scanned run (`is_same_run_as`), because a new process reused the pid.
-Snapshots live in a folder only the user can read, one per search.
-On Unix it is in `/var/tmp`, or in `TMPDIR` if that is set, because a snapshot is as large as the target's writable memory and `/tmp` is often kept in memory itself.
-On Unix a snapshot file loses its name as soon as it is open, so a killed server leaves only an empty dir.
-On Windows it is deleted when its step leaves the history, and everywhere the dir goes when the server exits.
+A filter refuses a process that is not the scanned run, because a new process reused the pid.
+A reply lists the first candidates only while there are at most 1000, since more of them say nothing yet.
 
 ## Tests
 

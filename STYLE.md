@@ -137,6 +137,7 @@ fn retry(attempts: u32, delay: Duration, jitter: Jitter) {}
 ## unsafe
 
 - `unsafe` is allowed but discouraged, and only for a hot path where a benchmark shows the gain or for FFI.
+  The one exception is `unsafe impl Pod` for `Ptr32` and `Ptr64` in `crates/mat/src/addr.rs`, because the derive can't cover a pointer to its own struct.
 - Prefer a well-tested crate that already wraps the unsafe code.
 - Never use `unsafe` to shorten safe code, skip a `Send` bound or stretch a lifetime.
 - A crate with no unsafe code declares `#![forbid(unsafe_code)]`.

@@ -1,8 +1,8 @@
-//! Error types for reading a process and for parsing text.
+//! What can go wrong when reading a target or parsing text.
 
 use std::io;
 
-use crate::Pid;
+use crate::{Addr, Pid};
 
 /// What a user can do about [`Error::Denied`].
 #[cfg(not(windows))]
@@ -27,60 +27,57 @@ pub enum Error {
         /// The process id.
         pid: Pid,
     },
-    /// One address is unreadable.
-    #[error("{addr:#x} is not readable")]
-    Unreadable {
-        /// The first address that failed.
-        addr: usize,
-        /// The OS error.
-        #[source]
-        source: io::Error,
+    /// Another run of the pid than the one asked for.
+    #[error("process {pid} is not the run this belongs to, because a new process reused its pid")]
+    OtherRun {
+        /// The process id.
+        pid: Pid,
     },
-    /// Only part of a typed value could be read.
-    #[error("{addr:#x}: only {got} of {want} bytes readable")]
-    ShortRead {
-        /// The value's address.
-        addr: usize,
-        /// The bytes read.
+    /// Some of the bytes asked for could not be read.
+    #[error("{}", unreadable(*at, *got, *want))]
+    Unreadable {
+        /// Where the read started.
+        at: Addr,
+        /// The bytes that were readable from there.
         got: usize,
-        /// The value's size.
+        /// The bytes asked for.
         want: usize,
     },
     /// A write would touch a region that is not writable.
-    #[error("{start:#x}-{end:#x} is not writable")]
+    #[error("{start}-{end} is not writable")]
     NotWritable {
         /// The region's first address.
-        start: usize,
+        start: Addr,
         /// The address one past the region.
-        end: usize,
+        end: Addr,
     },
     /// A write would touch unmapped memory.
-    #[error("{addr:#x} is not mapped")]
+    #[error("{at} is not mapped")]
     NotMapped {
         /// The first unmapped address.
-        addr: usize,
+        at: Addr,
     },
     /// A patch would touch a mapping shared with other processes or a file.
-    #[error("{start:#x}-{end:#x} is a shared mapping")]
+    #[error("{start}-{end} is a shared mapping")]
     Shared {
         /// The region's first address.
-        start: usize,
+        start: Addr,
         /// The address one past the region.
-        end: usize,
+        end: Addr,
     },
     /// A patch would touch a guard page or other memory that is neither readable nor writable.
-    #[error("{start:#x}-{end:#x} is neither readable nor writable")]
+    #[error("{start}-{end} is neither readable nor writable")]
     Inaccessible {
         /// The region's first address.
-        start: usize,
+        start: Addr,
         /// The address one past the region.
-        end: usize,
+        end: Addr,
     },
     /// The target unmapped memory between the check and the write.
-    #[error("short write at {addr:#x}: {done} of {want} bytes written")]
+    #[error("short write at {at}: {done} of {want} bytes written")]
     ShortWrite {
         /// The write's address.
-        addr: usize,
+        at: Addr,
         /// The bytes written.
         done: usize,
         /// The bytes asked for.
@@ -100,6 +97,14 @@ pub enum Error {
         /// How many modules have it.
         count: usize,
     },
+    /// The module exports no symbol with this name.
+    #[error("no symbol {name} in {module}")]
+    NoSymbol {
+        /// The module's name.
+        module: String,
+        /// The name asked for.
+        name: String,
+    },
     /// No running process has this name.
     #[error("no process named {0}")]
     NoProcess(String),
@@ -117,34 +122,15 @@ pub enum Error {
     /// A bad argument, such as an empty range.
     #[error("{0}")]
     Invalid(String),
-    /// A file that is not in the dump format.
-    #[error("not a mat dump: {0}")]
-    BadDump(String),
-    /// A feature this platform does not offer.
-    #[error("{0} is not supported on this platform")]
-    Unsupported(&'static str),
-    /// No pattern from `addr` within `max_len` bytes matches only there.
-    #[error("no signature at {addr:#x} within {max_len} bytes matches only once")]
-    NotUnique {
-        /// The signature's anchor.
-        addr: usize,
-        /// The longest pattern tried.
-        max_len: usize,
-    },
-    /// A [`crate::Progress`] was cancelled.
-    #[error("cancelled")]
-    Cancelled,
-    /// More hits than `ScanOptions::limit`.
-    #[error(
-        "more than {limit} hits, so take a snapshot (`scan … unknown`) and narrow it with `filter`, or scan a smaller scope"
-    )]
+    /// More hits than the limit of a search.
+    #[error("more than {limit} hits, so narrow the search or raise the limit")]
     TooMany {
         /// The limit that was passed.
         limit: usize,
     },
-    /// More pointers than `PtrScanOptions::max_pointers`.
+    /// More pointers than [`crate::ChainSearch::max_pointers`].
     #[error(
-        "more than {limit} pointers by level {level} of the pointer scan, so use a lower depth or a smaller largest offset"
+        "more than {limit} pointers by level {level} of the chain search, so use a lower depth or a smaller largest offset"
     )]
     TooManyPointers {
         /// The limit that was passed.
@@ -152,33 +138,54 @@ pub enum Error {
         /// How many pointers the chains of that level follow.
         level: usize,
     },
+    /// No pattern from `at` within `max_len` bytes matches only there.
+    #[error("no signature at {at} within {max_len} bytes matches only once")]
+    NotUnique {
+        /// The signature's anchor.
+        at: Addr,
+        /// The longest pattern tried.
+        max_len: usize,
+    },
+    /// The bytes a patch would replace are not the ones it expects.
+    #[error("{at} does not hold the bytes the patch expects")]
+    Mismatch {
+        /// Where the bytes start.
+        at: Addr,
+    },
+    /// A file that is no dump or session of this version.
+    #[error("{0}")]
+    BadFile(String),
+    /// A feature this platform does not offer.
+    #[error("{0} is not supported on this platform")]
+    Unsupported(&'static str),
+    /// A [`crate::Progress`] was cancelled.
+    #[error("cancelled")]
+    Cancelled,
     /// A local file error, not a problem with the target.
     #[error(transparent)]
     Io(#[from] io::Error),
 }
 
 impl Error {
-    /// Returns whether the whole process is out of reach.
+    /// Returns whether the whole target is out of reach, so that no other read can work either.
     pub fn is_fatal(&self) -> bool {
-        matches!(self, Error::Denied { .. } | Error::Gone { .. })
+        matches!(
+            self,
+            Error::Denied { .. } | Error::Gone { .. } | Error::OtherRun { .. }
+        )
+    }
+
+    /// Returns the error for an OS error that puts the whole process out of reach.
+    pub(crate) fn fatal(pid: Pid, e: &io::Error) -> Option<Self> {
+        Some(match crate::os::fatal(e)? {
+            Fatal::Denied => Error::Denied { pid },
+            Fatal::Gone => Error::Gone { pid },
+        })
     }
 
     /// Maps an OS error that is not tied to an address, such as from listing regions.
-    pub(crate) fn from_os_process(pid: Pid, e: io::Error) -> Self {
-        match crate::sys::fatal(&e) {
-            Some(Fatal::Denied) => Error::Denied { pid },
-            Some(Fatal::Gone) => Error::Gone { pid },
-            None => Error::Io(e),
-        }
-    }
-
-    /// Maps an OS error from reading or writing at `addr`.
-    pub(crate) fn from_os(pid: Pid, addr: usize, e: io::Error) -> Self {
-        match crate::sys::fatal(&e) {
-            Some(Fatal::Denied) => Error::Denied { pid },
-            Some(Fatal::Gone) => Error::Gone { pid },
-            None => Error::Unreadable { addr, source: e },
-        }
+    pub(crate) fn from_os(pid: Pid, e: io::Error) -> Self {
+        Error::fatal(pid, &e).unwrap_or(Error::Io(e))
     }
 }
 
@@ -210,16 +217,24 @@ impl ParseError {
     }
 }
 
-/// Lists pids as `1, 2`.
-fn list(pids: &[Pid]) -> String {
-    let pids: Vec<String> = pids.iter().map(Pid::to_string).collect();
-    pids.join(", ")
-}
-
 /// The OS errors that put a whole process out of reach.
 pub(crate) enum Fatal {
     Denied,
     Gone,
+}
+
+/// Describes a read of `want` bytes at `at` that got only `got`.
+fn unreadable(at: Addr, got: usize, want: usize) -> String {
+    match got {
+        0 => format!("{at} is not readable"),
+        _ => format!("{at}: only {got} of {want} bytes are readable"),
+    }
+}
+
+/// Lists pids as `1, 2`.
+fn list(pids: &[Pid]) -> String {
+    let pids: Vec<String> = pids.iter().map(Pid::to_string).collect();
+    pids.join(", ")
 }
 
 /// A [`std::result::Result`] that fails with [`Error`] by default.

@@ -57,20 +57,6 @@ impl Progress {
 }
 
 /// Calls [`Progress::add`] on an optional progress.
-pub(crate) fn tick(p: Option<&Progress>, n: usize) -> Result<()> {
-    p.map_or(Ok(()), |p| p.add(n as u64))
-}
-
-/// Calls [`Progress::finish`] on an optional progress.
-pub(crate) fn finish(p: Option<&Progress>) {
-    if let Some(p) = p {
-        p.finish();
-    }
-}
-
-/// Calls [`Progress::start`] on an optional progress.
-pub(crate) fn start(p: Option<&Progress>, total: usize) {
-    if let Some(p) = p {
-        p.start(total as u64);
-    }
+pub(crate) fn tick(progress: Option<&Progress>, n: u64) -> Result<()> {
+    progress.map_or(Ok(()), |p| p.add(n))
 }

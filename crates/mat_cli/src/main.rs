@@ -10,7 +10,6 @@ mod args;
 mod commands;
 mod files;
 mod output;
-mod session;
 
 use args::{Cli, Cmd};
 use commands::{Ctx, Format};
@@ -25,7 +24,7 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let ctx = Ctx {
         format: if cli.json { Format::Json } else { Format::Text },
-        ptr_size: cli.ptr_size,
+        width: cli.width,
     };
     run(&ctx, &cli.cmd)
 }
@@ -35,6 +34,7 @@ fn run(ctx: &Ctx, cmd: &Cmd) -> anyhow::Result<()> {
     match cmd {
         Cmd::Maps(a) => commands::maps(ctx, a),
         Cmd::Modules(a) => commands::modules(ctx, a),
+        Cmd::Symbols(a) => commands::symbols(ctx, a),
         Cmd::Ps(a) => commands::ps(ctx, a),
         Cmd::Read(a) => commands::read(ctx, a),
         Cmd::Inspect(a) => commands::inspect(ctx, a),

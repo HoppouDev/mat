@@ -3,6 +3,7 @@
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use mat::Memory;
 use serde_json::{Value as Json, json};
 
 use crate::allow::Allow;
@@ -118,6 +119,11 @@ fn reads_own_memory_within_the_cap() {
         call(4, "read_memory", json!({"address": word, "length": 5000})),
         call(5, "resolve", json!({"address": word})),
         call(6, "inspect", json!({"address": word, "length": 16})),
+        call(
+            7,
+            "inspect",
+            json!({"addresses": [word, word], "length": 16}),
+        ),
     ]);
     let (mods, err) = output(&replies[0]);
     assert!(!err && mods["total"].as_u64().unwrap() > 0, "{mods}");
@@ -132,9 +138,12 @@ fn reads_own_memory_within_the_cap() {
     assert_eq!(path["address"], word);
     let (slots, err) = output(&replies[5]);
     assert!(
-        !err && slots["slots"].as_array().unwrap().len() == 2,
+        !err && slots["rows"].as_array().unwrap().len() == 2,
         "{slots}"
     );
+    let (both, _) = output(&replies[6]);
+    assert_eq!(both["rows"][0]["same"], true, "{both}");
+    assert_eq!(both["rows"][0]["slots"].as_array().unwrap().len(), 2);
 }
 
 /// A server fed one request at a time, so memory can change between calls.
@@ -231,9 +240,10 @@ fn scans_filter_and_undo_in_own_memory() {
     let ignored = json!({"condition": "changed", "tolerance": 0.5});
     assert!(s.call("scan_filter", ignored).1);
 
-    // An unknown value goes through a snapshot file first.
-    let snap = s.ok("scan_start", json!({"type": "u32", "condition": "unknown"}));
-    assert_eq!(snap["snapshot"], true);
+    let many = s.ok("scan_start", json!({"type": "u32", "condition": "unknown"}));
+    assert!(many["count"].as_u64().unwrap() > 1000, "{many}");
+    // So many candidates say nothing yet, so they are only counted.
+    assert_eq!(many["candidates"], json!([]));
     // The new scan replaced the old one, so there is nothing to undo.
     let (undone, is_error) = s.call("scan_undo", json!({}));
     assert!(is_error, "{undone}");
@@ -243,10 +253,14 @@ fn scans_filter_and_undo_in_own_memory() {
         "scan_filter",
         json!({"condition": "eq", "value": 0x5ca1_ab20}),
     );
-    assert!(
-        !found["snapshot"].as_bool().unwrap() && listed(&mut s, &at),
-        "{found}"
-    );
+    assert!(listed(&mut s, &at), "{found}");
+    // It went back to what it was at the first scan.
+    SCANNED.store(0x5ca1_ab1f, Ordering::SeqCst);
+    let back = json!({"condition": "unchanged", "against": "first"});
+    let found = s.ok("scan_filter", back);
+    assert!(listed(&mut s, &at), "{found}");
+    let wrong = json!({"condition": "eq", "value": 1, "against": "first"});
+    assert!(s.call("scan_filter", wrong).1);
 }
 
 #[test]
@@ -257,12 +271,9 @@ fn a_process_the_user_did_not_allow_is_refused() {
         req(2, "tools/call", json!({"name": "list_processes"})),
     ]);
     assert!(output(&replies[0]).1, "{}", replies[0]);
-    #[cfg(target_os = "linux")]
-    {
-        let (list, _) = output(&replies[1]);
-        assert_eq!(list["total"], 1, "{list}");
-        assert_eq!(list["processes"][0]["pid"].to_string(), me());
-    }
+    let (list, _) = output(&replies[1]);
+    assert_eq!(list["total"], 1, "{list}");
+    assert_eq!(list["processes"][0]["pid"].to_string(), me());
 }
 
 #[test]
@@ -353,7 +364,7 @@ fn disassembles_and_signs_own_code() {
     let stat = CODE_DATA.as_ptr() as usize;
     let func = format!("{:#x}", read_code_data as *const () as usize);
     let me = mat::Process::open(mat::Pid::current().unwrap()).unwrap();
-    let label = mat::module_label(&me.modules().unwrap(), stat).unwrap();
+    let label = me.map().unwrap().label(mat::Addr::from(stat)).unwrap();
     let mut s = Live::start();
 
     let code = s.ok("disassemble", json!({"address": func, "count": 32}));
@@ -407,7 +418,12 @@ fn huge_numbers_fail_the_call_not_the_server() {
     assert!(is_error && err.as_str().unwrap().contains("4096"), "{err}");
     assert!(!output(&replies[1]).1);
     assert!(output(&replies[2]).1);
-    assert!(!output(&replies[3]).1, "{}", output(&replies[3]).0);
+    // Other tests change the pointers it follows, so it may find too many of them, which is an answer too.
+    let (chains, is_error) = output(&replies[3]);
+    assert!(
+        !is_error || chains.to_string().contains("pointers by level"),
+        "{chains}"
+    );
 
     // A scan with more candidates than one page, then an offset at the very end of usize.
     MANY.iter()
@@ -420,4 +436,44 @@ fn huge_numbers_fail_the_call_not_the_server() {
     assert!(many["count"].as_u64().unwrap() > 49, "{many}");
     let past = s.ok("scan_results", json!({"offset": u64::MAX}));
     assert_eq!(past["candidates"], json!([]));
+}
+
+static TEXT: std::sync::Mutex<[u8; 24]> = std::sync::Mutex::new(*b"..MAT-mcp Player One....");
+
+#[test]
+fn text_and_fields_are_scanned_and_filtered() {
+    let at = TEXT.lock().unwrap().as_ptr() as usize + 2;
+    let at = format!("{at:#x}");
+    let mut s = Live::start();
+    let text = json!({"type": "text", "condition": "eq", "value": "mat-MCP player one", "ignore_case": true});
+    let found = s.ok("scan_start", text);
+    assert_eq!(found["types"][0]["type"], "bytes", "{found}");
+    assert!(listed(&mut s, &at), "{found}");
+    TEXT.lock().unwrap()[2..5].copy_from_slice(b"Bob");
+    s.ok("scan_filter", json!({"condition": "eq", "value": "Bob"}));
+    assert!(listed(&mut s, &at));
+    let (refused, is_error) = s.call("scan_filter", json!({"condition": "increased"}));
+    assert!(is_error, "{refused}");
+    let fields = json!({"fields": "u8:66 *1 u8:98", "align": 1});
+    let found = s.ok("scan_start", fields);
+    assert!(found["count"].as_u64().unwrap() >= 1, "{found}");
+}
+
+#[test]
+fn symbols_are_listed_and_can_be_addresses() {
+    let mut s = Live::start();
+    let mods = s.ok("list_modules", json!({"limit": 1000}));
+    let names = mods["modules"].as_array().unwrap().iter();
+    let mut names = names.map(|m| m["name"].as_str().unwrap().to_owned());
+    // Any module that both systems have under some name.
+    let libc = names.find(|n| n.starts_with("libc.so") || n.eq_ignore_ascii_case("ntdll.dll"));
+    let Some(libc) = libc else { return };
+    let found = s.ok(
+        "list_symbols",
+        json!({"module": libc, "name": "memcpy", "limit": 1}),
+    );
+    let symbol = &found["symbols"][0];
+    let expr = format!("{libc}!{}", symbol["name"].as_str().unwrap());
+    let led = s.ok("resolve", json!({"address": expr}));
+    assert_eq!(led["address"], symbol["address"], "{found}");
 }

@@ -83,11 +83,11 @@ If you are unsure whether a change violates a rule, treat it as a violation.
 `mat` is a Linux and Windows tool that inspects another process's memory without attaching to it.
 It is a Cargo workspace with three crates, each with its own notes:
 
-- [`crates/mat`](crates/mat/AGENTS.md): the library, with all process reading and writing.
-- [`crates/mat_cli`](crates/mat_cli/AGENTS.md): the `mat` binary, with arguments, the session file, output, and the one `write` subcommand.
+- [`crates/mat`](crates/mat/AGENTS.md): the library, with all process reading and writing, dumps and scan sessions.
+- [`crates/mat_cli`](crates/mat_cli/AGENTS.md): the `mat` binary, with arguments, output, and the one `write` subcommand.
 - [`crates/mat_mcp`](crates/mat_mcp/AGENTS.md): the `mat-mcp` binary, an MCP server over stdio that only reads.
 
-[README.md](README.md) is the user guide, kept in step with the commands.
+[README.md](README.md) is the user guide, kept in step with the commands, and `cog bump` writes `CHANGELOG.md` from the commit messages, so nobody edits it by hand.
 
 ## Working on the code
 

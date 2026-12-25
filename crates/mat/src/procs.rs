@@ -1,7 +1,6 @@
-//! Listing processes and finding one by name.
+//! What is known about a running process.
 
-use crate::error::Result;
-use crate::{Pid, sys};
+use crate::Pid;
 
 /// A running process.
 ///
@@ -32,25 +31,4 @@ impl ProcessInfo {
             .flatten()
             .any(|n| n.eq_ignore_ascii_case(name))
     }
-}
-
-/// Returns every process this platform lists.
-///
-/// Processes that have exited are left out, even while their parent has not collected them yet.
-///
-/// # Errors
-///
-/// Returns [`crate::Error::Unsupported`] on Windows, or [`crate::Error::Io`] when `/proc` can't be listed.
-pub fn processes() -> Result<Vec<ProcessInfo>> {
-    sys::processes()
-}
-
-/// Returns the pids of the processes named `name`, except this one.
-pub(crate) fn find_pids(name: &str) -> Result<Vec<Pid>> {
-    let me = Pid::current();
-    Ok(processes()?
-        .iter()
-        .filter(|p| Some(p.pid) != me && p.is_named(name))
-        .map(|p| p.pid)
-        .collect())
 }

@@ -4,15 +4,13 @@ use std::borrow::Cow;
 use std::fmt::Arguments;
 use std::io::{ErrorKind, Write};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
-use mat::{Progress, Value, hex};
+use mat::{Held, Holes, Progress, Session, Value};
 use serde_json::{Value as Json, json};
 
 use crate::commands::Format;
-use crate::session::Session;
 
 /// Candidates or chains printed after a command, as many as fit on one screen.
 pub(crate) const SHOW: usize = 20;
@@ -23,31 +21,34 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// Bytes per hex-dump row.
 const ROW: usize = 16;
 
-/// Returns whether byte `i` lies in one of the readable `runs`.
-pub(crate) fn readable(runs: &[(usize, usize)], i: usize) -> bool {
-    runs.iter().any(|&(from, to)| (from..to).contains(&i))
-}
-
-/// Prints `??` for bytes outside the readable `runs`.
-pub(crate) fn hexdump(base: usize, data: &[u8], runs: &[(usize, usize)]) {
-    for (row, chunk) in data.chunks(ROW).enumerate() {
-        let at = |i| row * ROW + i;
-        let hex: Vec<String> = (chunk.iter().enumerate())
-            .map(|(i, b)| match readable(runs, at(i)) {
+/// Prints memory as hex and text, with `??` for bytes that could not be read.
+pub(crate) fn hexdump(holes: &Holes) {
+    for (row, chunk) in holes.bytes.chunks(ROW).enumerate() {
+        let bytes =
+            || (chunk.iter().enumerate()).map(|(i, &b)| (holes.is_readable(row * ROW + i), b));
+        let hex: Vec<String> = bytes()
+            .map(|(is_readable, b)| match is_readable {
                 true => format!("{b:02x}"),
                 false => "??".into(),
             })
             .collect();
-        let ascii: String = (chunk.iter().enumerate())
-            .map(|(i, &b)| match (readable(runs, at(i)), b) {
-                (false, _) => '?',
-                (true, b) if b.is_ascii_graphic() || b == b' ' => b as char,
+        let ascii: String = bytes()
+            .map(|(is_readable, b)| match b {
+                _ if !is_readable => '?',
+                b if b.is_ascii_graphic() || b == b' ' => b as char,
                 _ => '.',
             })
             .collect();
+        let at = holes.at + (row * ROW) as u64;
         // A full row of hex is 16 bytes of two digits with spaces between them.
-        outln!("{:#014x}  {:<47}  {ascii}", base + row * ROW, hex.join(" "));
+        outln!("{at:#014x}  {:<47}  {ascii}", hex.join(" "));
     }
+}
+
+/// Returns `bytes` as hex digits with spaces between them.
+pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
+    let hex: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    hex.join(" ")
 }
 
 /// Returns `text` with control characters other than `kept` as escapes such as `\u001b`, which JSON reads back.
@@ -104,8 +105,8 @@ pub(crate) fn print_json(v: &Json) {
 }
 
 /// Runs `f` with a progress that is logged to stderr each second until `f` returns.
-pub(crate) fn with_progress<T>(f: impl FnOnce(Arc<Progress>) -> T) -> T {
-    let progress = Arc::new(Progress::default());
+pub(crate) fn with_progress<T>(f: impl FnOnce(&Progress) -> T) -> T {
+    let progress = Progress::default();
     let (done, finished) = channel::<()>();
     std::thread::scope(|s| {
         let shown = &progress;
@@ -117,44 +118,65 @@ pub(crate) fn with_progress<T>(f: impl FnOnce(Arc<Progress>) -> T) -> T {
                 }
             }
         });
-        let out = f(Arc::clone(&progress));
+        let out = f(&progress);
         drop(done);
         out
     })
 }
 
-/// Prints the session's count and first candidates.
+/// Returns what a candidate holds as text, with bytes that are plain text in quotes.
+fn held(held: &Held) -> String {
+    match held {
+        Held::Bytes(b) if b.iter().all(|b| b.is_ascii_graphic() || *b == b' ') => {
+            format!("{:?}", String::from_utf8_lossy(b))
+        }
+        held => held.to_string(),
+    }
+}
+
+/// Prints the session's counts and first candidates.
 pub(crate) fn report(s: &Session, path: &Path, format: Format) -> anyhow::Result<()> {
-    let count = s.len()?;
-    let shown = &s.cands[..s.cands.len().min(SHOW)];
+    let (pid, counts) = (s.run()?.pid, s.counts());
+    let shown = s.page(0, SHOW)?;
     if format == Format::Json {
+        let types: Vec<Json> = (counts.iter())
+            .map(|(kind, count)| json!({"type": kind.to_string(), "count": count}))
+            .collect();
         let cands: Vec<Json> = shown
             .iter()
-            .map(|(a, v)| json!({"address": hex(*a), "value": v}))
+            .map(|hit| json!({"address": hit.at, "type": hit.kind.to_string(), "value": hit.held}))
             .collect();
-        print_json(&json!({
-            "pid": s.pid, "type": s.ty.name(), "count": count,
-            "snapshot": s.snapshot.is_some(), "candidates": cands,
-        }));
-    } else {
-        if s.cands.len() <= SHOW {
-            for (addr, v) in shown {
-                outln!("{addr:#014x} {v}");
-            }
-        }
-        let kind = if s.snapshot.is_some() {
-            "snapshot slots"
-        } else {
-            "candidates"
-        };
-        tracing::info!("{count} {} {kind} in {}", s.ty, path.display());
+        print_json(&json!({"pid": pid, "count": s.len(), "types": types, "candidates": cands}));
+        return Ok(());
     }
+    if s.len() <= SHOW as u64 {
+        for hit in &shown {
+            // The type only tells something when there are several.
+            let kind = match counts.len() {
+                1 => String::new(),
+                _ => format!(" {:<5}", hit.kind.to_string()),
+            };
+            outln!("{:#014x}{kind} {}", hit.at, held(&hit.held));
+        }
+    }
+    let counts: Vec<String> = (counts.iter())
+        .map(|(kind, count)| format!("{count} {kind}"))
+        .collect();
+    let counts = counts.join(", ");
+    tracing::info!("{counts} candidates of process {pid} in {}", path.display());
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_shown_as_text_and_other_bytes_as_hex() {
+        assert_eq!(held(&Held::Bytes(b"a \"b\"".to_vec())), r#""a \"b\"""#);
+        assert_eq!(held(&Held::Bytes(vec![1, b'a'])), "01 61");
+        assert_eq!(held(&Held::Number(Value::F32(1.5))), "1.5");
+    }
 
     #[test]
     fn control_characters_are_printed_as_escapes() {

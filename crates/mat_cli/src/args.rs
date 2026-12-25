@@ -7,11 +7,12 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 use mat::{
-    Cond, Expr, ParseError, Pattern, Pid, Resolve, ScanOptions, Scope, ValueType, parse_number,
+    Against, Case, Cond, Encoding, Error, Expr, Fields, Kind, ParseError, Pattern, Pid, Query,
+    Resolve, ScanType, Scope, Test, ValueType, Width, parse_number,
 };
 
 /// The default session file.
-const CANDS: &str = "cands.txt";
+const SESSION: &str = "scan.mat";
 
 /// The whole command line.
 #[derive(Parser)]
@@ -24,15 +25,16 @@ pub(crate) struct Cli {
     #[arg(long, global = true)]
     pub json: bool,
     /// Pointer size of the target in bytes (4 or 8), instead of detecting it.
-    #[arg(long, global = true)]
-    pub ptr_size: Option<usize>,
+    #[arg(long = "ptr-size", value_name = "BYTES", global = true, value_parser = parse_width)]
+    pub width: Option<Width>,
 }
 
-/// A pid or a process name.
+/// A pid, a process name, or `@` and the file of a dump.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     Pid(Pid),
     Name(String),
+    Dump(PathBuf),
 }
 
 impl std::fmt::Display for Target {
@@ -40,6 +42,7 @@ impl std::fmt::Display for Target {
         match self {
             Target::Pid(pid) => write!(f, "{pid}"),
             Target::Name(name) => f.write_str(&shell_word(name)),
+            Target::Dump(file) => f.write_str(&shell_word(&format!("@{}", file.display()))),
         }
     }
 }
@@ -57,6 +60,9 @@ pub(crate) fn shell_word(s: &str) -> String {
 impl FromStr for Target {
     type Err = ParseError;
     fn from_str(s: &str) -> Result<Self, ParseError> {
+        if let Some(file) = s.strip_prefix('@') {
+            return Ok(Target::Dump(file.into()));
+        }
         Ok(match Pid::from_target(s)? {
             Some(pid) => Target::Pid(pid),
             None => Target::Name(s.to_owned()),
@@ -71,27 +77,29 @@ pub(crate) enum Cmd {
     Maps(TargetArgs),
     /// Lists loaded modules.
     Modules(TargetArgs),
+    /// Lists the functions and variables a module exports, for addresses such as `module.dll!name`.
+    Symbols(SymbolsArgs),
     /// Lists processes, or only those a target name matches.
     Ps(PsArgs),
     /// Hex-dumps bytes at an address, or prints values with --type.
     Read(ReadArgs),
-    /// Guesses what each pointer-sized slot at an address holds, to explore a struct.
+    /// Guesses what each pointer-sized slot at an address holds, to explore a struct, or compares several.
     Inspect(InspectArgs),
     /// Disassembles x86 instructions at an address.
     Disasm(DisasmArgs),
     /// Writes one value at an address, only to memory already mapped writable.
     Write(WriteArgs),
-    /// Dumps every readable region to one file.
+    /// Dumps every readable region to one file, which `@file` then reads like the process.
     Dump(DumpArgs),
     /// Converts a byte offset in a dump file to the process address.
     Offset(OffsetArgs),
-    /// Starts a session with the matching values, or a snapshot for an unknown value.
+    /// Starts a session with the matching values, or with all of them for an unknown one.
     Scan(ScanCmd),
     /// Keeps the session's candidates that match a condition.
     Filter(FilterCmd),
-    /// Undoes the last scan or filter.
+    /// Undoes the last filter.
     Undo(SessionArgs),
-    /// Shows the session's process, type and candidate count.
+    /// Shows the session's process, types and candidate count.
     Status(SessionArgs),
     /// Finds a byte pattern such as `48 8B ?? 05`, or text.
     Find(FindArgs),
@@ -117,6 +125,13 @@ pub(crate) struct TargetArgs {
     pub target: Target,
 }
 
+/// Arguments of `mat symbols`.
+#[derive(Args)]
+pub(crate) struct SymbolsArgs {
+    pub target: Target,
+    pub module: String,
+}
+
 /// Arguments of `mat ps`.
 #[derive(Args)]
 pub(crate) struct PsArgs {
@@ -129,7 +144,7 @@ pub(crate) struct ReadArgs {
     pub target: Target,
     pub addr: Expr,
     /// Bytes to dump (default 64), or values with --type (default 1).
-    #[arg(short = 'n', long, value_parser = parse_number)]
+    #[arg(short = 'n', long, value_parser = parse_count)]
     pub count: Option<usize>,
     #[arg(short, long)]
     pub r#type: Option<ValueType>,
@@ -139,9 +154,11 @@ pub(crate) struct ReadArgs {
 #[derive(Args)]
 pub(crate) struct InspectArgs {
     pub target: Target,
-    pub addr: Expr,
+    /// One address, or several to compare side by side.
+    #[arg(required = true)]
+    pub addr: Vec<Expr>,
     /// Bytes to inspect.
-    #[arg(short = 'n', long, default_value = "0x100", value_parser = parse_number)]
+    #[arg(short = 'n', long, default_value = "0x100", value_parser = parse_count)]
     pub len: usize,
 }
 
@@ -179,7 +196,7 @@ pub(crate) struct DumpArgs {
 pub(crate) struct OffsetArgs {
     pub file: PathBuf,
     #[arg(value_parser = parse_number)]
-    pub offset: usize,
+    pub offset: u64,
 }
 
 /// Arguments of `mat scan`.
@@ -187,32 +204,138 @@ pub(crate) struct OffsetArgs {
 pub(crate) struct ScanCmd {
     pub target: Target,
     #[command(subcommand)]
-    pub cond: ScanCond,
+    pub cond: Option<ScanCond>,
     #[command(flatten)]
-    pub args: ScanArgs,
-    /// Value type: i8..i64, u8..u64, f32, f64.
+    pub place: PlaceArgs,
+    #[command(flatten)]
+    pub value: ValueArgs,
+    /// Value type: i8..i64, u8..u64, f32, f64, several such as f32,i32, any, text, utf16 or bytes.
     #[arg(short, long, default_value = "f32", global = true)]
-    pub r#type: ValueType,
-    #[arg(short, long, default_value = CANDS, global = true)]
+    pub r#type: ScanType,
+    #[arg(short, long, default_value = SESSION, global = true)]
     pub cands: PathBuf,
+}
+
+impl ScanCmd {
+    /// Builds what the arguments ask to look for.
+    pub(crate) fn query(&self) -> anyhow::Result<Query> {
+        let is_eq = matches!(self.cond, Some(ScanCond::Eq { .. }));
+        self.value.check(is_eq)?;
+        let ty = &self.r#type;
+        Ok(match (&self.cond, &self.value.fields) {
+            (None, Some(fields)) => Query::Fields(fields.clone()),
+            (Some(ScanCond::Eq { value }), None) => match ty.pattern(value, self.value.case())? {
+                Some(pattern) => Query::Bytes(pattern),
+                None => ty.numbers(|ty| Cond::near(ty, value, self.value.tolerance))?,
+            },
+            (Some(ScanCond::Range { min, max }), None) => ty.numbers(|ty| range(ty, min, max))?,
+            (Some(ScanCond::Unknown), None) => ty.unknown()?,
+            (None, None) => bail!("a scan needs eq, range, unknown or --fields"),
+            (Some(_), Some(_)) => bail!("--fields can't be combined with another condition"),
+        })
+    }
 }
 
 /// Arguments of `mat filter`.
 #[derive(Args)]
 pub(crate) struct FilterCmd {
     #[command(subcommand)]
-    pub cond: FilterCond,
+    pub cond: Option<FilterCond>,
+    #[command(flatten)]
+    pub value: ValueArgs,
+    /// How the value of `eq` is written when the scan was for text or bytes: text, utf16 or bytes.
+    #[arg(short, long, default_value = "text", global = true)]
+    pub r#type: ScanType,
+    /// Compare with the first scan instead of the last step.
+    #[arg(long, global = true)]
+    pub first: bool,
+    #[arg(short, long, default_value = SESSION, global = true)]
+    pub cands: PathBuf,
+}
+
+impl FilterCmd {
+    /// Fails for arguments that would be ignored.
+    pub(crate) fn check(&self) -> anyhow::Result<()> {
+        self.value
+            .check(matches!(self.cond, Some(FilterCond::Eq { .. })))?;
+        if self.first && !self.cond.as_ref().is_some_and(FilterCond::compares) {
+            bail!("--first only applies to changed, unchanged, increased, decreased and delta");
+        }
+        match (&self.cond, &self.value.fields) {
+            (None, None) => bail!("a filter needs a condition or --fields"),
+            (Some(_), Some(_)) => bail!("--fields can't be combined with another condition"),
+            _ => Ok(()),
+        }
+    }
+
+    /// Returns which earlier value the condition compares with.
+    pub(crate) fn against(&self) -> Against {
+        if self.first {
+            Against::First
+        } else {
+            Against::Last
+        }
+    }
+
+    /// Builds the test for candidates of `kind`.
+    pub(crate) fn test(&self, kind: Kind) -> mat::Result<Test> {
+        let Some(cond) = &self.cond else {
+            let fields = self.value.fields.clone();
+            let none = || Error::Invalid("a filter needs a condition".into());
+            return fields.map(Test::Fields).ok_or_else(none);
+        };
+        match (kind, cond) {
+            (Kind::Number(ty), _) => Ok(Test::Number(cond.to_cond(ty, self.value.tolerance)?)),
+            (Kind::Bytes(_), FilterCond::Changed) => Ok(Test::Number(Cond::Changed)),
+            (Kind::Bytes(_), FilterCond::Unchanged) => Ok(Test::Number(Cond::Unchanged)),
+            (Kind::Bytes(_), FilterCond::Eq { value }) => {
+                let pattern = self.r#type.pattern(value, self.value.case())?;
+                let wrong = || Error::Invalid(format!("the scan was not for {}", self.r#type));
+                pattern.map(Test::Bytes).ok_or_else(wrong)
+            }
+            _ => Err(Error::Invalid(
+                "text, bytes and fields can only be filtered with eq, changed, unchanged or --fields"
+                    .into(),
+            )),
+        }
+    }
+}
+
+/// How the values of a condition are matched.
+#[derive(Args, Clone)]
+pub(crate) struct ValueArgs {
     /// Match floats within this distance for `eq`.
     #[arg(long, global = true)]
     pub tolerance: Option<f64>,
-    #[arg(short, long, default_value = CANDS, global = true)]
-    pub cands: PathBuf,
+    /// Match text in upper and lower case.
+    #[arg(short, long, global = true)]
+    pub ignore_case: bool,
+    /// Match a struct by its fields instead, such as "i32:5 *8 f32:1..2", where *8 skips 8 bytes.
+    #[arg(long, global = true)]
+    pub fields: Option<Fields>,
+}
+
+impl ValueArgs {
+    fn case(&self) -> Case {
+        case(self.ignore_case)
+    }
+
+    /// Fails for settings that only `eq` uses when it is another condition.
+    fn check(&self, is_eq: bool) -> anyhow::Result<()> {
+        if self.tolerance.is_some() && !is_eq {
+            bail!("--tolerance only applies to eq");
+        }
+        if self.ignore_case && !is_eq {
+            bail!("--ignore-case only applies to eq");
+        }
+        Ok(())
+    }
 }
 
 /// Arguments of commands that only need the session file.
 #[derive(Args)]
 pub(crate) struct SessionArgs {
-    #[arg(short, long, default_value = CANDS)]
+    #[arg(short, long, default_value = SESSION)]
     pub cands: PathBuf,
 }
 
@@ -220,7 +343,7 @@ pub(crate) struct SessionArgs {
 #[derive(Args)]
 pub(crate) struct FindArgs {
     pub target: Target,
-    /// Hex bytes with ?? wildcards, or text with --text/--utf16.
+    /// Hex bytes with ? for any half of a byte, or text with --text/--utf16.
     pub pattern: String,
     /// Search for the UTF-8 text `pattern`.
     #[arg(long, conflicts_with = "utf16")]
@@ -228,18 +351,24 @@ pub(crate) struct FindArgs {
     /// Search for the UTF-16 text `pattern`.
     #[arg(long)]
     pub utf16: bool,
+    /// Match text in upper and lower case.
+    #[arg(short, long)]
+    pub ignore_case: bool,
     #[command(flatten)]
-    pub args: ScanArgs,
+    pub place: PlaceArgs,
 }
 
 impl FindArgs {
     /// Builds the pattern the flags ask for.
-    pub(crate) fn pattern(&self) -> Result<Pattern, ParseError> {
-        Ok(match (self.text, self.utf16) {
-            (true, _) => Pattern::bytes(self.pattern.as_bytes()),
-            (_, true) => Pattern::utf16(&self.pattern),
-            _ => self.pattern.parse()?,
-        })
+    pub(crate) fn pattern(&self) -> anyhow::Result<Pattern> {
+        let encoding = match (self.text, self.utf16) {
+            (true, _) => Encoding::Utf8,
+            (_, true) => Encoding::Utf16,
+            _ if self.ignore_case => bail!("--ignore-case only applies to --text and --utf16"),
+            _ => return Ok(self.pattern.parse()?),
+        };
+        let pattern = Pattern::text(&self.pattern, encoding, case(self.ignore_case));
+        pattern.context("the text to find is empty")
     }
 }
 
@@ -248,14 +377,14 @@ impl FindArgs {
 pub(crate) struct SigArgs {
     pub target: Target,
     pub module: String,
-    /// Hex bytes with ?? wildcards.
+    /// Hex bytes with ? for any half of a byte.
     pub pattern: Pattern,
     /// Also resolve a RIP-relative operand: <displacement offset>,<instruction length>.
     #[arg(long, value_parser = parse_rip)]
-    pub rip: Option<(usize, usize)>,
+    pub rip: Option<(u64, u64)>,
     /// Also resolve the absolute address stored at this offset, as wide as a pointer.
     #[arg(long, value_parser = parse_number, conflicts_with = "rip")]
-    pub abs: Option<usize>,
+    pub abs: Option<u64>,
 }
 
 impl SigArgs {
@@ -300,7 +429,7 @@ pub(crate) struct RefsArgs {
     pub target: Target,
     pub addr: Expr,
     #[arg(long, default_value = "0x1000", value_parser = parse_number)]
-    pub max_offset: usize,
+    pub max_offset: u64,
     #[command(flatten)]
     pub regions: RegionArgs,
 }
@@ -314,7 +443,7 @@ pub(crate) struct PtrscanArgs {
     #[arg(long, default_value_t = 4)]
     pub depth: usize,
     #[arg(long, default_value = "0x1000", value_parser = parse_number)]
-    pub max_offset: usize,
+    pub max_offset: u64,
     /// Stop after this many chains.
     #[arg(long, default_value_t = 10_000)]
     pub limit: usize,
@@ -322,9 +451,22 @@ pub(crate) struct PtrscanArgs {
     pub regions: RegionArgs,
     #[arg(short, long, default_value = "paths.txt")]
     pub out: PathBuf,
+    /// Keep only chains that also lead to ADDR in TARGET, another run of the program such as @old.bin.
+    #[arg(long, num_args = 2, value_names = ["TARGET", "ADDR"], conflicts_with = "verify")]
+    pub also: Vec<String>,
     /// Re-check the chains in <out> instead of scanning.
     #[arg(long)]
     pub verify: bool,
+}
+
+impl PtrscanArgs {
+    /// Returns the other runs that `--also` names, each with where the address is there.
+    pub(crate) fn others(&self) -> anyhow::Result<Vec<(Target, Expr)>> {
+        let pairs = self.also.as_chunks::<2>().0.iter();
+        pairs
+            .map(|[target, addr]| Ok((target.parse()?, addr.parse()?)))
+            .collect()
+    }
 }
 
 /// Arguments of `mat resolve`.
@@ -363,37 +505,29 @@ impl RegionArgs {
     }
 }
 
-/// Where and how a scan or search looks.
+/// Where a scan or search looks.
 #[derive(Args, Clone)]
-pub(crate) struct ScanArgs {
-    /// Scan every readable region, not only writable ones.
+pub(crate) struct PlaceArgs {
+    /// Look in every readable region, not only writable ones.
     #[arg(long, conflicts_with = "module")]
     pub all_regions: bool,
-    /// Scan only inside this module's image.
+    /// Look only inside this module's image.
     #[arg(long)]
     pub module: Option<String>,
-    /// Bytes between candidates (default: the value size, 1 for unaligned values).
+    /// Bytes between candidates (default: the value size, 1 for text, bytes and unaligned values).
     #[arg(long)]
     pub align: Option<usize>,
-    /// Match floats within this distance for `eq`.
-    #[arg(long)]
-    pub tolerance: Option<f64>,
 }
 
-impl ScanArgs {
-    /// Returns the scan options the flags ask for.
-    pub(crate) fn options(&self) -> ScanOptions {
-        let scope = match &self.module {
+impl PlaceArgs {
+    /// Returns the scope the flags ask for.
+    pub(crate) fn scope(&self) -> Scope {
+        match &self.module {
             Some(m) => Scope::Module(m.clone()),
             None => RegionArgs {
                 all_regions: self.all_regions,
             }
             .scope(),
-        };
-        ScanOptions {
-            scope,
-            align: self.align,
-            ..Default::default()
         }
     }
 }
@@ -413,27 +547,8 @@ pub(crate) enum ScanCond {
         #[arg(allow_negative_numbers = true)]
         max: String,
     },
-    /// Value not known yet: snapshot memory, then narrow with changed/increased/...
+    /// Value not known yet: keep them all, then narrow with changed/increased/...
     Unknown,
-}
-
-impl ScanCond {
-    /// Builds the condition for `ty`, or `None` for an unknown value.
-    pub(crate) fn to_cond(
-        &self,
-        ty: ValueType,
-        tolerance: Option<f64>,
-    ) -> anyhow::Result<Option<Cond>> {
-        check_tolerance(tolerance, matches!(self, ScanCond::Eq { .. }))?;
-        Ok(match self {
-            ScanCond::Eq { value } => Some(Cond::near(ty, value, tolerance)?),
-            ScanCond::Range { min, max } => Some(Cond::Range {
-                min: ty.parse(min)?,
-                max: ty.parse(max)?,
-            }),
-            ScanCond::Unknown => None,
-        })
-    }
 }
 
 /// The condition of a filter.
@@ -482,15 +597,23 @@ pub(crate) enum FilterCond {
 }
 
 impl FilterCond {
+    /// Returns whether the condition compares with an earlier value.
+    fn compares(&self) -> bool {
+        matches!(
+            self,
+            FilterCond::Changed
+                | FilterCond::Unchanged
+                | FilterCond::Increased
+                | FilterCond::Decreased
+                | FilterCond::Delta { .. }
+        )
+    }
+
     /// Builds the condition for `ty`.
-    pub(crate) fn to_cond(&self, ty: ValueType, tolerance: Option<f64>) -> anyhow::Result<Cond> {
-        check_tolerance(tolerance, matches!(self, FilterCond::Eq { .. }))?;
+    fn to_cond(&self, ty: ValueType, tolerance: Option<f64>) -> mat::Result<Cond> {
         Ok(match self {
             FilterCond::Eq { value } => Cond::near(ty, value, tolerance)?,
-            FilterCond::Range { min, max } => Cond::Range {
-                min: ty.parse(min)?,
-                max: ty.parse(max)?,
-            },
+            FilterCond::Range { min, max } => range(ty, min, max)?,
             FilterCond::Ne { value } => Cond::Ne(ty.parse(value)?),
             FilterCond::Gt { value } => Cond::Gt(ty.parse(value)?),
             FilterCond::Lt { value } => Cond::Lt(ty.parse(value)?),
@@ -498,31 +621,44 @@ impl FilterCond {
             FilterCond::Unchanged => Cond::Unchanged,
             FilterCond::Increased => Cond::Increased,
             FilterCond::Decreased => Cond::Decreased,
-            FilterCond::Delta { delta } => Cond::Delta(
-                ty.parse_wrapping(delta)
-                    .with_context(|| format!("bad {ty} delta {delta}"))?,
-            ),
+            FilterCond::Delta { delta } => Cond::Delta(ty.parse_wrapping(delta)?),
         })
     }
 }
 
-/// Fails when a tolerance was given to a condition that would ignore it.
-fn check_tolerance(tolerance: Option<f64>, is_eq: bool) -> anyhow::Result<()> {
-    if tolerance.is_some() && !is_eq {
-        bail!("--tolerance only applies to eq");
-    }
-    Ok(())
+/// Builds the condition for a value of `ty` from `min` to `max`.
+fn range(ty: ValueType, min: &str, max: &str) -> mat::Result<Cond> {
+    Ok(Cond::Range {
+        min: ty.parse(min)?,
+        max: ty.parse(max)?,
+    })
+}
+
+/// Returns how letters are compared.
+fn case(ignore: bool) -> Case {
+    if ignore { Case::Ignore } else { Case::Exact }
 }
 
 /// Parses `<offset>,<length>`.
-fn parse_rip(s: &str) -> anyhow::Result<(usize, usize)> {
+fn parse_rip(s: &str) -> anyhow::Result<(u64, u64)> {
     let (off, len) = s.split_once(',').context("expected <offset>,<length>")?;
     Ok((parse_number(off)?, parse_number(len)?))
 }
 
+/// Parses a decimal or `0x` hex count.
+fn parse_count(s: &str) -> anyhow::Result<usize> {
+    Ok(parse_number(s)?.try_into()?)
+}
+
+/// Parses a pointer size in bytes.
+fn parse_width(s: &str) -> anyhow::Result<Width> {
+    let bytes = s.parse().ok().and_then(Width::from_bytes);
+    bytes.context("the pointer size is 4 or 8")
+}
+
 /// Parses a number of milliseconds.
 fn parse_millis(s: &str) -> Result<Duration, ParseError> {
-    Ok(Duration::from_millis(parse_number(s)? as u64))
+    Ok(Duration::from_millis(parse_number(s)?))
 }
 
 #[cfg(test)]
@@ -555,6 +691,9 @@ mod tests {
         assert!("0".parse::<Target>().is_err());
         assert!(Cli::try_parse_from(["mat", "maps", "0"]).is_err());
         assert_eq!(Target::Name("my app".into()).to_string(), "'my app'");
+        let dump: Target = "@my dump.bin".parse().unwrap();
+        assert_eq!(dump, Target::Dump("my dump.bin".into()));
+        assert_eq!(dump.to_string(), "'@my dump.bin'");
         let sig = Cli::try_parse_from(["mat", "sig", "1", "m.dll", "8B 05", "--abs", "2"]);
         let Cmd::Sig(sig) = sig.unwrap().cmd else {
             panic!("not a sig");
@@ -571,6 +710,18 @@ mod tests {
         assert_eq!(watch.addr.len(), 2);
         assert_eq!(watch.interval, Duration::from_millis(100));
         assert!(Cli::try_parse_from(["mat", "watch", "app"]).is_err());
+        let also = ["--also", "@old.bin", "[0x10]+8", "--also", "4242", "0x20"];
+        let args = ["mat", "ptrscan", "app", "0x10"].into_iter().chain(also);
+        let Cmd::Ptrscan(chains) = Cli::try_parse_from(args).unwrap().cmd else {
+            panic!("not a ptrscan");
+        };
+        let others = chains.others().unwrap();
+        assert_eq!(others[0].0, Target::Dump("old.bin".into()));
+        assert_eq!(others[1].1.to_string(), "0x20");
+        for (size, is_valid) in [("4", true), ("8", true), ("2", false)] {
+            let args = ["mat", "--ptr-size", size, "maps", "1"];
+            assert_eq!(Cli::try_parse_from(args).is_ok(), is_valid);
+        }
     }
 
     #[test]
@@ -591,23 +742,81 @@ mod tests {
         assert!(parse_rip("3").is_err());
     }
 
+    /// The test that `mat filter` with `args` makes for `kind`.
+    fn filter(args: &[&str], kind: Kind) -> anyhow::Result<Test> {
+        let args = ["mat", "filter"].iter().chain(args);
+        let Cmd::Filter(a) = Cli::try_parse_from(args)?.cmd else {
+            panic!("not a filter");
+        };
+        a.check()?;
+        Ok(a.test(kind)?)
+    }
+
+    fn scan(args: &[&str]) -> anyhow::Result<Query> {
+        let args = ["mat", "scan", "app"].iter().chain(args);
+        let Cmd::Scan(a) = Cli::try_parse_from(args)?.cmd else {
+            panic!("not a scan");
+        };
+        a.query()
+    }
+
     #[test]
-    fn conditions_parse_per_type() {
-        let ty = ValueType::F32;
-        let near = ScanCond::Eq { value: "10".into() };
-        let near = near.to_cond(ty, Some(0.5)).unwrap().unwrap();
-        assert!(near.matches(None, Value::F32(10.4)));
-        assert!(!near.matches(None, Value::F32(10.6)));
-        assert!(ScanCond::Unknown.to_cond(ty, None).unwrap().is_none());
-        assert!(ScanCond::Unknown.to_cond(ty, Some(0.5)).is_err());
-        assert!(FilterCond::Changed.to_cond(ty, Some(0.5)).is_err());
-        let down = FilterCond::Delta { delta: "-1".into() };
-        let d = down.to_cond(ValueType::U8, None).unwrap();
-        assert!(d.matches(Some(Value::U8(5)), Value::U8(4)));
-        let d = down.to_cond(ValueType::I32, None).unwrap();
-        assert!(d.matches(Some(Value::I32(5)), Value::I32(4)));
-        let below = FilterCond::Lt { value: "-3".into() };
-        let lt = below.to_cond(ValueType::I32, None).unwrap();
-        assert!(lt.matches(None, Value::I32(-4)) && !lt.matches(None, Value::I32(-3)));
+    fn scans_look_for_what_the_flags_say() {
+        let Query::Numbers(near) = scan(&["eq", "10", "--tolerance", "0.5"]).unwrap() else {
+            panic!("not a scan for numbers");
+        };
+        assert!(
+            near[0].matches(None, Value::F32(10.4)) && !near[0].matches(None, Value::F32(10.6))
+        );
+        let several = scan(&["-t", "f32,i32", "range", "-5", "5"]).unwrap();
+        assert!(matches!(several, Query::Numbers(conds) if conds.len() == 2));
+        assert!(
+            matches!(scan(&["-t", "any", "unknown"]).unwrap(), Query::Unknown(all) if all.len() == 6)
+        );
+        let text = scan(&["-t", "text", "-i", "eq", "Name"]).unwrap();
+        assert!(matches!(text, Query::Bytes(p) if p.matches(b"nAME")));
+        let fields = scan(&["--fields", "i32:5 *8 f32:1..2"]).unwrap();
+        assert!(matches!(fields, Query::Fields(f) if f.len() == 16));
+        for wrong in [
+            &[][..],
+            &["unknown", "--tolerance", "1"],
+            &["unknown", "--fields", "i32:5"],
+            &["-t", "text", "unknown"],
+            &["-i", "eq", "5", "-t", "i32,bytes"],
+        ] {
+            assert!(scan(wrong).is_err(), "{wrong:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn filters_test_each_kind_with_its_own_value() {
+        let number = |args: &[&str], ty| match filter(args, Kind::Number(ty)).unwrap() {
+            Test::Number(cond) => cond,
+            test => panic!("{test:?} does not test a number"),
+        };
+        let down = number(&["delta", "-1"], ValueType::U8);
+        assert!(down.matches(Some(Value::U8(5)), Value::U8(4)));
+        let down = number(&["delta", "-1"], ValueType::I32);
+        assert!(down.matches(Some(Value::I32(5)), Value::I32(4)));
+        let below = number(&["lt", "-3"], ValueType::I32);
+        assert!(below.matches(None, Value::I32(-4)) && !below.matches(None, Value::I32(-3)));
+        let text = filter(&["eq", "Bob"], Kind::Bytes(5)).unwrap();
+        assert!(matches!(text, Test::Bytes(p) if p.matches(b"Bob")));
+        let bytes = filter(&["-t", "bytes", "eq", "42 ??"], Kind::Bytes(5)).unwrap();
+        assert!(matches!(bytes, Test::Bytes(p) if p.len() == 2));
+        assert!(filter(&["changed", "--first"], Kind::Bytes(5)).is_ok());
+        for wrong in [
+            &["gt", "5"][..],
+            &["-t", "f32", "eq", "5"],
+            &["eq", "5", "--first"],
+            &["changed", "--tolerance", "1"],
+            &["changed", "-i"],
+            &[],
+        ] {
+            assert!(
+                filter(wrong, Kind::Bytes(5)).is_err(),
+                "{wrong:?} was accepted"
+            );
+        }
     }
 }

@@ -3,7 +3,7 @@
 //! Run it with `cargo run --example read_struct -- <pid> '[module.dll+0x1234]+0x10'`.
 
 use mat::bytemuck::{Pod, Zeroable};
-use mat::{Expr, Pid, Process};
+use mat::{Expr, Memory, Pid, Process};
 
 /// A struct in the target.
 ///
@@ -23,8 +23,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let expr: Expr = args.next().ok_or(usage)?.parse()?;
 
     let p = Process::open(pid)?;
-    let addr = p.resolve(&expr)?.addr;
-    let e: Entity = p.read(addr)?;
-    println!("{addr:#x}: {e:?}");
+    let at = expr.resolve(&p, &p.map()?)?.at;
+    let e: Entity = p.read(at)?;
+    println!("{at}: {e:?}");
     Ok(())
 }

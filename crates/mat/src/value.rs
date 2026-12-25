@@ -324,9 +324,16 @@ impl Value {
     }
 }
 
+/// Returns whether `x` has so many zeros before or after its digits that an exponent reads better.
+fn is_far_from_one(x: f64) -> bool {
+    /// Where Rust's own debug output switches too.
+    const PLAIN: std::ops::Range<f64> = 1e-5..1e16;
+    x.is_finite() && x != 0.0 && !PLAIN.contains(&x.abs())
+}
+
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
+        match *self {
             Value::I8(v) => v.fmt(f),
             Value::I16(v) => v.fmt(f),
             Value::I32(v) => v.fmt(f),
@@ -335,7 +342,9 @@ impl fmt::Display for Value {
             Value::U16(v) => v.fmt(f),
             Value::U32(v) => v.fmt(f),
             Value::U64(v) => v.fmt(f),
-            // Display round-trips exactly.
+            // Both ways of writing a float read back exactly.
+            Value::F32(v) if is_far_from_one(v.into()) => write!(f, "{v:e}"),
+            Value::F64(v) if is_far_from_one(v) => write!(f, "{v:e}"),
             Value::F32(v) => v.fmt(f),
             Value::F64(v) => v.fmt(f),
         }
@@ -494,12 +503,26 @@ impl Cond {
     }
 }
 
-/// An address and its value at the last scan or filter.
-pub type Cand = (usize, Value);
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floats_print_short_and_read_back() {
+        for (x, text) in [
+            (1e-40f32, "1e-40"),
+            (-2.5e20, "-2.5e20"),
+            (100.0, "100"),
+            (0.001, "0.001"),
+            (0.0, "0"),
+            (f32::INFINITY, "inf"),
+        ] {
+            assert_eq!(Value::F32(x).to_string(), text);
+            assert_eq!(ValueType::F32.parse(text).unwrap(), Value::F32(x));
+        }
+        let tiny = Value::F64(f64::from_bits(1));
+        assert_eq!(ValueType::F64.parse(&tiny.to_string()).unwrap(), tiny);
+    }
 
     #[test]
     fn parses_decodes_and_compares_every_type() {

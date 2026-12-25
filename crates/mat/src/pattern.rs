@@ -1,100 +1,182 @@
-//! Byte patterns with wildcards, for pattern and signature searches.
+//! Byte patterns with wildcards, for pattern, text and signature searches.
 
 use std::fmt;
 use std::ops::Range;
 use std::str::FromStr;
 
-use crate::error::ParseError;
+use memchr::memmem::Finder;
 
-/// Bytes to find, with at least one that is not a wildcard.
-///
-/// `None` matches any byte.
+use crate::ParseError;
+
+/// The bit that tells an ASCII letter's upper case from its lower case.
+const CASE_BIT: u8 = 0x20;
+
+/// Bytes to find, each with the bits of it that count.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Pattern(pub(crate) Vec<Option<u8>>);
+pub struct Pattern {
+    /// The bits to find, which are zero where `mask` is.
+    bytes: Vec<u8>,
+    /// The bits that count, all of them for a fixed byte and none for a wildcard.
+    mask: Vec<u8>,
+}
+
+/// How a text's characters are stored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Encoding {
+    /// UTF-8, which is also ASCII.
+    #[default]
+    Utf8,
+    /// UTF-16 in little-endian order, as Windows programs use it.
+    Utf16,
+}
+
+/// Whether upper and lower case differ in a text search.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Case {
+    /// Only the same letters match.
+    #[default]
+    Exact,
+    /// ASCII letters match in either case.
+    Ignore,
+}
 
 impl Pattern {
-    /// Parses hex bytes such as `"48 8B 05 ?? ?? ?? ??"`, with `??` or `?` for any byte.
+    /// Parses hex bytes such as `"48 8B ?? B?"`, with `?` for any half of a byte and one `?` for a whole one.
     ///
     /// # Errors
     ///
     /// Returns a [`ParseError`] for a token that is not two hex digits, or when every byte is a wildcard.
     pub fn parse_hex(s: &str) -> Result<Self, ParseError> {
         let bad = |reason: &str| ParseError::new(s, reason);
-        let bytes = s
-            .split_whitespace()
-            .map(|t| match t {
-                "?" | "??" => Ok(None),
-                t if t.len() == 2 => u8::from_str_radix(t, 16)
-                    .map(Some)
-                    .map_err(|_| bad("expected two hex digits or ??")),
-                _ => Err(bad("expected two hex digits or ??")),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Pattern::new(bytes).ok_or_else(|| bad("needs at least one non-wildcard byte"))
+        let half = |c: char| match c {
+            '?' => Some((0, 0)),
+            c => Some((c.to_digit(16)? as u8, 0xf)),
+        };
+        let byte = |token: &str| {
+            let mut halves = token.chars().map(half);
+            let (high, low) = match token {
+                "?" => (Some((0, 0)), Some((0, 0))),
+                _ => (halves.next()?, halves.next()?),
+            };
+            let ((h, hm), (l, lm)) = (high?, low?);
+            let is_whole = token == "?" || token.chars().count() == 2;
+            is_whole.then_some((h << 4 | l, hm << 4 | lm))
+        };
+        let bytes: Option<Vec<(u8, u8)>> = s.split_whitespace().map(byte).collect();
+        let bytes = bytes.ok_or_else(|| bad("expected two hex digits or ??"))?;
+        Pattern::masked(bytes).ok_or_else(|| bad("needs at least one byte that is no wildcard"))
     }
 
-    /// Builds a pattern that matches `b` exactly.
-    pub fn bytes(b: &[u8]) -> Self {
-        Pattern(b.iter().copied().map(Some).collect())
+    /// Builds a pattern that matches exactly `bytes`, or `None` when there are none.
+    pub fn bytes(bytes: &[u8]) -> Option<Self> {
+        Pattern::masked(bytes.iter().map(|&b| (b, u8::MAX)).collect())
     }
 
-    /// Builds a pattern that matches `s` as UTF-16LE text.
-    pub fn utf16(s: &str) -> Self {
-        Pattern::bytes(
-            &s.encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>(),
-        )
+    /// Builds a pattern that matches `text`, or `None` when it is empty.
+    pub fn text(text: &str, encoding: Encoding, case: Case) -> Option<Self> {
+        let bytes = match encoding {
+            Encoding::Utf8 => text.as_bytes().to_vec(),
+            Encoding::Utf16 => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        };
+        let mut pattern = Pattern::bytes(&bytes)?;
+        if case == Case::Ignore {
+            let step = if encoding == Encoding::Utf16 { 2 } else { 1 };
+            // The high byte of a UTF-16 unit is zero for every ASCII letter.
+            let is_letter = |i: usize| {
+                let is_narrow = step == 1 || (i.is_multiple_of(2) && bytes[i + 1] == 0);
+                is_narrow && bytes[i].is_ascii_alphabetic()
+            };
+            for i in (0..bytes.len()).filter(|&i| is_letter(i)) {
+                pattern.mask[i] = !CASE_BIT;
+                pattern.bytes[i] &= !CASE_BIT;
+            }
+        }
+        Some(pattern)
     }
 
-    fn new(bytes: Vec<Option<u8>>) -> Option<Self> {
-        bytes.iter().any(Option::is_some).then_some(Pattern(bytes))
+    /// Builds a pattern from (byte, mask) pairs, or `None` when nothing in them is fixed.
+    pub fn masked(pairs: Vec<(u8, u8)>) -> Option<Self> {
+        let is_any_fixed = pairs.iter().any(|&(_, mask)| mask != 0);
+        let (bytes, mask) = pairs.into_iter().map(|(b, m)| (b & m, m)).unzip();
+        is_any_fixed.then_some(Pattern { bytes, mask })
     }
 
-    /// Returns the bytes, with `None` for each wildcard.
-    pub fn as_slice(&self) -> &[Option<u8>] {
-        &self.0
-    }
-
-    /// Returns the pattern's length in bytes.
+    /// Returns the pattern's length in bytes, which is never zero.
+    #[expect(clippy::len_without_is_empty, reason = "a pattern is never empty")]
     pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Returns whether the pattern has no bytes.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.bytes.len()
     }
 
     /// Returns whether `b` starts with bytes that fit the pattern.
     pub fn matches(&self, b: &[u8]) -> bool {
-        fits(&self.0, b)
+        let fits = |((b, m), v): ((&u8, &u8), &u8)| b & m == *v;
+        b.len() >= self.len() && b.iter().zip(&self.mask).zip(&self.bytes).all(fits)
     }
 
-    /// Returns the match starts in `b` that lie in `starts`, every `align` bytes from its first.
-    pub(crate) fn find_all(&self, b: &[u8], starts: Range<usize>, align: usize) -> Vec<usize> {
-        // Anchoring on the first fixed byte rejects most positions with one compare.
-        let (anchor, byte) = self
-            .0
-            .iter()
-            .enumerate()
-            .find_map(|(i, p)| Some((i, (*p)?)))
-            .expect("Pattern::parse_hex and find_pattern reject all-wildcard patterns");
-        let mut hits = Vec::new();
-        let mut i = starts.start;
-        while i < starts.end && i + self.0.len() <= b.len() {
-            if b[i + anchor] == byte && self.matches(&b[i..]) {
-                hits.push(i);
+    /// Returns the longest run of bytes that are fixed as a whole, not counting common filler.
+    fn fixed_run(&self) -> Range<usize> {
+        // Zeros and 0xff fill much of a program's memory, so they tell little.
+        let weight = |r: &Range<usize>| {
+            let telling = |b: &&u8| !matches!(b, 0 | 0xff);
+            (
+                self.bytes[r.clone()].iter().filter(telling).count(),
+                r.len(),
+            )
+        };
+        let mut runs: Vec<Range<usize>> = Vec::new();
+        for i in (0..self.len()).filter(|&i| self.mask[i] == u8::MAX) {
+            match runs.last_mut() {
+                Some(run) if run.end == i => run.end = i + 1,
+                _ => runs.push(i..i + 1),
             }
-            i += align;
         }
-        hits
+        runs.into_iter().max_by_key(weight).unwrap_or(0..0)
+    }
+
+    /// Prepares the pattern for many searches.
+    pub(crate) fn searcher(&self) -> Searcher<'_> {
+        let run = self.fixed_run();
+        Searcher {
+            pattern: self,
+            offset: run.start,
+            fixed: (!run.is_empty()).then(|| Finder::new(&self.bytes[run])),
+        }
     }
 }
 
-/// Returns whether `b` starts with bytes that fit `mask`, where `None` fits any byte.
-pub(crate) fn fits(mask: &[Option<u8>], b: &[u8]) -> bool {
-    b.len() >= mask.len() && mask.iter().zip(b).all(|(m, b)| m.is_none_or(|m| m == *b))
+/// A pattern ready to be searched for.
+pub(crate) struct Searcher<'p> {
+    pattern: &'p Pattern,
+    /// Where the fixed run starts in the pattern.
+    offset: usize,
+    /// Finds the fixed run, if there is one.
+    fixed: Option<Finder<'p>>,
+}
+
+impl Searcher<'_> {
+    /// Calls `hit` with the start of every match in `b`, in order.
+    pub(crate) fn each(&self, b: &[u8], mut hit: impl FnMut(usize)) {
+        let Some(last) = b.len().checked_sub(self.pattern.len()) else {
+            return;
+        };
+        let Some(fixed) = &self.fixed else {
+            for i in (0..=last).filter(|&i| self.pattern.matches(&b[i..])) {
+                hit(i);
+            }
+            return;
+        };
+        let mut from = self.offset;
+        while let Some(at) = b.get(from..).and_then(|rest| fixed.find(rest)) {
+            let start = from + at - self.offset;
+            if start > last {
+                return;
+            }
+            if self.pattern.matches(&b[start..]) {
+                hit(start);
+            }
+            from += at + 1;
+        }
+    }
 }
 
 impl FromStr for Pattern {
@@ -106,12 +188,18 @@ impl FromStr for Pattern {
 
 impl fmt::Display for Pattern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let parts: Vec<String> = self
-            .0
-            .iter()
-            .map(|b| b.map_or_else(|| "??".into(), |b| format!("{b:02X}")))
-            .collect();
-        f.write_str(&parts.join(" "))
+        for (i, (b, m)) in self.bytes.iter().zip(&self.mask).enumerate() {
+            if i > 0 {
+                f.write_str(" ")?;
+            }
+            for shift in [4, 0] {
+                match m >> shift & 0xf {
+                    0xf => write!(f, "{:X}", b >> shift & 0xf)?,
+                    _ => f.write_str("?")?,
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -119,21 +207,52 @@ impl fmt::Display for Pattern {
 mod tests {
     use super::*;
 
+    fn starts(p: &Pattern, b: &[u8]) -> Vec<usize> {
+        let mut found = Vec::new();
+        p.searcher().each(b, |i| found.push(i));
+        found
+    }
+
     #[test]
-    fn parses_and_matches_with_wildcards() {
-        let p = Pattern::parse_hex("48 8b ?? 05").unwrap();
-        assert_eq!(p.to_string(), "48 8B ?? 05");
-        assert!(p.matches(&[0x48, 0x8b, 0xff, 0x05, 0x00]));
-        assert!(!p.matches(&[0x48, 0x8b, 0xff]));
-        let hay = [0, 0x48, 0x8b, 1, 5, 0x48, 0x8b, 2, 5];
-        assert_eq!(p.find_all(&hay, 0..hay.len(), 1), vec![1, 5]);
-        assert_eq!(p.find_all(&hay, 0..5, 1), vec![1]);
-        for bad in ["", "?? ??", "4", "zz", "123"] {
-            assert!(Pattern::parse_hex(bad).is_err(), "{bad:?}");
+    fn parses_whole_and_half_wildcards() {
+        let p: Pattern = "48 8b ? ?? B? ?5".parse().unwrap();
+        assert_eq!(p.to_string(), "48 8B ?? ?? B? ?5");
+        assert!(p.matches(&[0x48, 0x8b, 1, 2, 0xb7, 0x15, 9]));
+        assert!(!p.matches(&[0x48, 0x8b, 1, 2, 0xc7, 0x15]));
+        assert!(!p.matches(&[0x48, 0x8b, 1, 2, 0xb7]));
+        for bad in ["", "?? ??", "4", "zz", "123", "+5", "4é"] {
+            assert!(Pattern::parse_hex(bad).is_err(), "{bad:?} parsed");
         }
-        assert_eq!(
-            Pattern::utf16("hi").0,
-            [Some(b'h'), Some(0), Some(b'i'), Some(0)]
-        );
+    }
+
+    #[test]
+    fn finds_every_match_even_overlapping_ones() {
+        let hay = [0, 1, 1, 1, 2, 0, 1, 1];
+        for (text, expected) in [
+            ("01 01", vec![1, 2, 6]),
+            ("?? 01", vec![0, 1, 2, 5, 6]),
+            ("01 ?? 02", vec![2]),
+            ("0? 02", vec![3]),
+            ("?1", vec![1, 2, 3, 6, 7]),
+            ("01 01 01 01", vec![]),
+        ] {
+            let p: Pattern = text.parse().unwrap();
+            assert_eq!(starts(&p, &hay), expected, "{text}");
+        }
+        let long: Pattern = "00 00 00 00 00 00 00 00 00".parse().unwrap();
+        assert!(starts(&long, &hay).is_empty());
+    }
+
+    #[test]
+    fn text_can_ignore_case_in_both_encodings() {
+        let hay = b"..Name..nAmE..n\0A\0m\0e\0";
+        let find = |encoding, case| starts(&Pattern::text("name", encoding, case).unwrap(), hay);
+        assert!(find(Encoding::Utf8, Case::Exact).is_empty());
+        assert_eq!(find(Encoding::Utf8, Case::Ignore), [2, 8]);
+        assert_eq!(find(Encoding::Utf16, Case::Ignore), [14]);
+        // Only letters lose their case, so `@` does not match a backtick.
+        let at = Pattern::text("@", Encoding::Utf8, Case::Ignore).unwrap();
+        assert!(at.matches(b"@") && !at.matches(b"`"));
+        assert_eq!(Pattern::text("", Encoding::Utf8, Case::Exact), None);
     }
 }

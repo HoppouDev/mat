@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use mat::{Expr, Pid, Process, ValueType};
+use mat::{Expr, Pid, Process, Resolver, ValueType};
 
 /// How often the value is written again.
 // Fast enough that the target rarely acts on its own value, slow enough to cost no CPU.
@@ -18,14 +18,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ty: ValueType = args.next().ok_or(usage)?.parse()?;
     let value = ty.parse(&args.next().ok_or(usage)?)?;
 
-    let p = Process::open(pid)?;
-    let mods = p.modules()?;
+    let mut target = Resolver::new(Process::open(pid)?);
     loop {
-        if !p.is_same_run() {
-            return Err("the process ended and another one has its pid".into());
+        if !target.mem().is_running() {
+            return Err("the process ended".into());
         }
-        match p.resolve_with(&mods, &expr) {
-            Ok(r) => p.write_bytes(r.addr, &value.to_bytes())?,
+        match target.resolve(&expr) {
+            Ok(to) => target.mem().write_bytes(to.at, &value.to_bytes())?,
             Err(e) if e.is_fatal() => return Err(e.into()),
             Err(e) => eprintln!("not resolvable right now: {e}"),
         }

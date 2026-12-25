@@ -1,9 +1,10 @@
 /target/
 
-# memory dumps, session snapshots and sessions: may contain tokens/credentials
+# memory dumps and scan sessions: may contain tokens/credentials
 *.bin
 *.bin.tmp
 *.mat
 *.mat.tmp
+# sessions of builds before 0.1.0
 *.snap-*
 cands.txt*

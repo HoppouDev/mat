@@ -8,7 +8,6 @@ use std::io::BufReader;
 
 mod allow;
 mod rpc;
-mod search;
 #[cfg(test)]
 mod tests;
 mod tools;

@@ -18,7 +18,7 @@ pub(crate) enum Readers {
 // A file that exists would keep its own permissions, and a link would lead to another file.
 fn create(path: &Path, readers: Readers) -> anyhow::Result<File> {
     let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
+    opts.read(true).write(true).create_new(true);
     #[cfg(unix)]
     if readers == Readers::User {
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
@@ -34,29 +34,44 @@ pub(crate) fn is_device(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| !m.is_file())
 }
 
-/// Opens a device for writing in place.
-// Renaming a file over a device would replace it for every program on the machine.
-pub(crate) fn open_device(path: &Path) -> anyhow::Result<File> {
-    let file = OpenOptions::new().write(true).open(path);
-    file.with_context(|| format!("opening {}", path.display()))
+/// Opens the file at `path` for reading and writing, and creates it if there is none, readable only by the user.
+pub(crate) fn open_private(path: &Path) -> anyhow::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let opening = || format!("opening {}", path.display());
+    let file = opts.open(path).with_context(opening)?;
+    // A file that was already there keeps its permissions unless they are taken away.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = file.metadata().with_context(opening)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            let private = std::fs::Permissions::from_mode(mode & 0o700);
+            let taken = file.set_permissions(private);
+            taken.with_context(|| format!("making {} private", path.display()))?;
+        }
+    }
+    Ok(file)
 }
 
 /// Returns the file a link at `path` leads to, or `path` itself when it is no link or leads nowhere.
-pub(crate) fn follow_link(path: &Path) -> PathBuf {
+fn follow_link(path: &Path) -> PathBuf {
     let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
     let file = is_link.then(|| std::fs::canonicalize(path).ok()).flatten();
     file.unwrap_or_else(|| path.to_owned())
 }
 
 /// Returns `path` with `suffix` appended to its file name.
-pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(suffix);
     s.into()
 }
 
 /// Writes `<path>.tmp` with `write` and returns its path, or deletes it when `write` fails.
-pub(crate) fn write_beside<T>(
+fn write_beside<T>(
     path: &Path,
     readers: Readers,
     write: impl FnOnce(&mut File) -> anyhow::Result<T>,
@@ -86,7 +101,9 @@ pub(crate) fn replace<T>(
     write: impl FnOnce(&mut File) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     if is_device(path) {
-        return write(&mut open_device(path)?);
+        // Renaming a file over a device would replace it for every program on the machine.
+        let device = OpenOptions::new().write(true).open(path);
+        return write(&mut device.with_context(|| format!("opening {}", path.display()))?);
     }
     let path = follow_link(path);
     let (tmp, out) = write_beside(&path, readers, write)?;
@@ -122,10 +139,15 @@ mod tests {
     fn other_users_can_not_read_a_private_file() {
         use std::os::unix::fs::PermissionsExt;
         let path = std::env::temp_dir().join(format!("mat-cli-private-{}", std::process::id()));
-        let file = create(&path, Readers::User).unwrap();
-        let mode = file.metadata().unwrap().permissions().mode();
+        let mode = |file: File| file.metadata().unwrap().permissions().mode() & 0o777;
+        let created = mode(create(&path, Readers::User).unwrap());
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(mode & 0o077, 0, "{mode:o}");
+        let session = mode(open_private(&path).unwrap());
+        // One that others could read before is closed to them.
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644)).unwrap();
+        let taken = mode(open_private(&path).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!([created, session, taken], [0o600; 3]);
     }
 
     #[test]
