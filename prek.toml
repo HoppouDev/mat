@@ -18,6 +18,7 @@ hooks = [
 repo = "local"
 hooks = [
   { id = "cog-verify", name = "cocogitto", entry = "cog verify --file", language = "system", stages = ["commit-msg"] },
+  { id = "changelog", name = "changelog for a new version", entry = "sh scripts/update-changelog.sh", language = "system", files = "^Cargo\\.toml$", pass_filenames = false, stages = ["pre-commit"] },
 ]
 
 [[repos]]

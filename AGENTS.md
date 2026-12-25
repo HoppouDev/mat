@@ -87,7 +87,7 @@ It is a Cargo workspace with three crates, each with its own notes:
 - [`crates/mat_cli`](crates/mat_cli/AGENTS.md): the `mat` binary, with arguments, output, and the one `write` subcommand.
 - [`crates/mat_mcp`](crates/mat_mcp/AGENTS.md): the `mat-mcp` binary, an MCP server over stdio that only reads.
 
-[README.md](README.md) is the user guide, kept in step with the commands, and `cog bump` writes `CHANGELOG.md` from the commit messages, so nobody edits it by hand.
+[README.md](README.md) is the user guide, kept in step with the commands, and `CHANGELOG.md` is generated from the commit messages, so nobody edits it by hand.
 
 ## Working on the code
 
@@ -97,3 +97,6 @@ It is a Cargo workspace with three crates, each with its own notes:
 - `cargo test --target x86_64-pc-windows-gnu` builds for Windows and runs the tests under Wine (`.cargo/config.toml`).
   It needs that Rust target and `x86_64-w64-mingw32-gcc`.
 - Commits follow Conventional Commits, checked by `cog verify`.
+- To release, change the version in `Cargo.toml`, stage it and commit.
+  A `prek` hook then writes `CHANGELOG.md` with `cog` and adds it to the commit, which gets the version as its tag, such as `git tag 1.2.3`.
+  Do not run `cog bump` after that, because it would add the same section again.
