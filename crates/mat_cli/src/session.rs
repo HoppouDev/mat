@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use mat::{Cand, Pid, Process, ValueType};
+use mat::{Cand, Pid, Process, Value, ValueType};
 
 use crate::files::{with_suffix, write_beside};
 
@@ -74,7 +74,12 @@ impl Session {
         }
         writeln!(out)?;
         for (addr, v) in &self.cands {
-            writeln!(out, "{addr:#x} {v}")?;
+            // Every NaN prints as `NaN`, but `changed` compares bits, so those are kept.
+            match v {
+                Value::F32(x) if x.is_nan() => writeln!(out, "{addr:#x} {:#x}", x.to_bits())?,
+                Value::F64(x) if x.is_nan() => writeln!(out, "{addr:#x} {:#x}", x.to_bits())?,
+                v => writeln!(out, "{addr:#x} {v}")?,
+            }
         }
         out.flush()?;
         Ok(())
@@ -111,7 +116,7 @@ impl Session {
             .map(|line| {
                 let (addr, v) = line.split_once(' ').context("expected `<addr> <value>`")?;
                 let addr = addr.strip_prefix("0x").context("address must be 0x hex")?;
-                Ok((usize::from_str_radix(addr, 16)?, ty.parse(v)?))
+                Ok((usize::from_str_radix(addr, 16)?, parse_value(ty, v)?))
             })
             .collect::<anyhow::Result<_>>()?;
         Ok(Session {
@@ -142,6 +147,15 @@ impl Session {
             None => self.cands.len() as u64,
         })
     }
+}
+
+/// Parses a saved value, where a float in `0x` hex gives its bits.
+fn parse_value(ty: ValueType, s: &str) -> anyhow::Result<Value> {
+    Ok(match (ty, s.strip_prefix("0x")) {
+        (ValueType::F32, Some(bits)) => Value::F32(f32::from_bits(u32::from_str_radix(bits, 16)?)),
+        (ValueType::F64, Some(bits)) => Value::F64(f64::from_bits(u64::from_str_radix(bits, 16)?)),
+        _ => ty.parse(s)?,
+    })
 }
 
 /// Returns the first `<path>.snap-<n>` that does not exist yet.
@@ -258,6 +272,36 @@ mod tests {
         let ints = Session::parse("# mat 2 pid=1 type=i64\n0x10 -5\n", &path).unwrap();
         assert_eq!(ints.cands, vec![(0x10, Value::I64(-5))]);
         assert!(Session::parse("# mat 2 pid=1 type=u8\n0x10 300\n", &path).is_err());
+    }
+
+    #[test]
+    fn a_nan_keeps_its_bits() {
+        let path = std::env::temp_dir().join(format!("mat-cli-nan-{}.txt", std::process::id()));
+        // The integer -1 read as a float, a NaN with a payload and the standard one.
+        let singles = [u32::MAX, 0x7fc0_1234, f32::NAN.to_bits()];
+        let doubles = [u64::MAX, 0x7ff8_0000_0000_1234, f64::NAN.to_bits()];
+        let singles = singles.map(|bits| Value::F32(f32::from_bits(bits)));
+        let doubles = doubles.map(|bits| Value::F64(f64::from_bits(bits)));
+        for values in [singles, doubles] {
+            let s = Session {
+                pid: Pid::new(42).unwrap(),
+                start: None,
+                ty: values[0].ty(),
+                align: None,
+                snapshot: None,
+                cands: (0x10..).zip(values).collect(),
+            };
+            s.write(&mut File::create(&path).unwrap()).unwrap();
+            let back = Session::load(&path).unwrap();
+            // Compared as bytes, because a NaN does not equal itself.
+            let bytes =
+                |s: &Session| -> Vec<_> { s.cands.iter().map(|c| c.1.to_bytes()).collect() };
+            assert_eq!(bytes(&back), bytes(&s));
+        }
+        std::fs::remove_file(&path).unwrap();
+        // Files from before still load.
+        let old = Session::parse("# mat 2 pid=1 type=f32\n0x10 NaN\n", &path).unwrap();
+        assert!(matches!(old.cands[0].1, Value::F32(x) if x.is_nan()));
     }
 
     #[test]

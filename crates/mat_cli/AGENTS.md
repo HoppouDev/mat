@@ -50,6 +50,7 @@ A first scan stops at 10 000 000 hits with a message to use `unknown` and `filte
 `scan` writes the session file (`-c`, default `cands.txt`) and `filter` rewrites it, so `increased`/`decreased`/`delta` compare against the previous step.
 Its first line is a header, `# mat 2 pid=<pid> type=<type>` plus optional `start=`, `align=` and `snapshot=`, which comes last because its file name can hold spaces.
 Then comes one `<hex addr> <value>` line per candidate.
+A NaN is written as its bits in `0x` hex, because `changed` and `unchanged` compare bits.
 `start=` is the process's start time, and `filter` refuses a process whose start time differs, because the pid was reused by a new process (Linux only for now: Windows needs `GetProcessTimes`, which its hard rules do not allow yet).
 Before each `scan` or `filter` the old session moves to `<file>.1` … `<file>.5` for `mat undo`, and a snapshot is deleted once no session in that history uses it.
 Files without the header (from older versions) are refused with a message to rescan.
