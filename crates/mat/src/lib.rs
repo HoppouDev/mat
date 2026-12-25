@@ -80,7 +80,7 @@ pub struct Region {
     pub executable: bool,
     /// Whether the mapping is shared with other processes or a file, so writes reach them too.
     pub shared: bool,
-    /// The mapped file, which only modules have.
+    /// The mapped file, which only modules have, by the name it had when it was mapped.
     pub path: Option<PathBuf>,
     /// The path, or a kind such as `Heap` on Linux.
     pub name: String,
@@ -176,9 +176,11 @@ pub fn module_offset(mods: &[Module], addr: usize) -> Option<(&Module, usize)> {
 }
 
 /// Returns `addr` as `module+0x10` when it lies in a module.
+///
+/// The label is an [`Expr`], so a name such as `my module.dll` is quoted.
 pub fn module_label(mods: &[Module], addr: usize) -> Option<String> {
     let (md, off) = module_offset(mods, addr)?;
-    Some(format!("{}+{off:#x}", md.name()))
+    Some(format!("{}+{off:#x}", Expr::Module(md.name().into_owned())))
 }
 
 /// Returns the one module named `name`, ignoring case.

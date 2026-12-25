@@ -35,7 +35,7 @@ Reads need not be aligned and fail unless all `size_of::<T>()` bytes are readabl
 
 ## Output helpers
 
-`hex` formats an address as `0x` hex, and `module_label` as `module+0x10`.
+`hex` formats an address as `0x` hex, and `module_label` as `module+0x10`, with the name quoted where an expression needs it, so every label works as an address.
 The optional `serde` feature implements `Serialize` for `Pid`, as a number, and for `Value`, as a number where it fits and as a string such as `NaN` otherwise.
 The CLI and the MCP server use these instead of their own copies.
 
@@ -106,6 +106,7 @@ Only mapped files that start with an ELF or PE header count as modules, and data
 A module starts at the region that begins with its header.
 A program may also map an image's file as data, as managed runtimes, debuggers and backtraces do, so `image.rs` tells the two apart: a loaded image has executable memory where its header puts a code section, and one without code is not in memory as one region that covers the whole file.
 Each path gives one module, the loaded image if there is one.
+A file deleted or replaced while it is mapped, such as by a rebuild, keeps its name, without the `(deleted)` that Linux adds in `/proc/<pid>/maps`.
 For PE images, such as Windows DLLs under Wine, the end is base + `SizeOfImage` from the in-memory PE header, because Wine maps most sections as anonymous memory.
 For ELF the end is the highest `p_vaddr + p_memsz` of its `PT_LOAD` segments, which covers `.bss`.
 A file that is only mapped as data ends where that mapping does.

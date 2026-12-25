@@ -228,7 +228,7 @@ fn target() -> Json {
 
 /// Returns the schema of an address argument.
 fn addr() -> Json {
-    json!({"type": "string", "description": "Address expression: 0x7f00, module.dll+0x10, [x] reads the pointer at x"})
+    json!({"type": "string", "description": "Address expression: 0x7f00, module.dll+0x10, \"my module.dll\"+0x10 for a name with spaces, [x] reads the pointer at x"})
 }
 
 /// Returns the schema of a value type argument.

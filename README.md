@@ -75,6 +75,7 @@ mat watch app '[module.dll+0x1234]+0x10' '[module.dll+0x1234]+0x14' -t i32   # s
 ```
 
 Address expressions work everywhere an address is taken: `0x7f00`, `module.dll+0x10`, and `[x]` to read the pointer at `x`.
+A module name with spaces needs double quotes, as in `mat read app '"my module.dll"+0x10'`.
 `mat resolve app '<expr>'` prints each pointer the expression follows.
 
 Code signatures survive rebuilds of the target better than offsets.

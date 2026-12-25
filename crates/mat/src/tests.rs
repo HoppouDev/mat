@@ -1357,6 +1357,37 @@ fn labels_module_addresses() {
         Some("module.dll+0x40")
     );
     assert_eq!(module_label(&mods, 0x9000), None);
+    // Every label can be used as an address again.
+    for name in ["module.dll", "my module.dll", "app-1", "0x10"] {
+        let mods = [Module {
+            path: format!("/x/{name}").into(),
+            base: 0x1000,
+            end: 0x9000,
+        }];
+        let label = module_label(&mods, 0x1040).unwrap();
+        let at = me().resolve_with(&mods, &label.parse().unwrap());
+        assert_eq!(at.unwrap().addr, 0x1040, "{label}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_deleted_file_keeps_its_name() {
+    use nix::sys::mman::{MapFlags, ProtFlags, mmap};
+    let path = std::env::temp_dir().join(format!("mat-deleted-{}.dat", std::process::id()));
+    std::fs::write(&path, [0x42u8; 4096]).unwrap();
+    let file = File::open(&path).unwrap();
+    let page = std::num::NonZeroUsize::new(4096).unwrap();
+    let (prot, flags) = (ProtFlags::PROT_READ, MapFlags::MAP_PRIVATE);
+    // SAFETY: A new private read-only mapping that no Rust reference points into.
+    let at = unsafe { mmap(None, page, prot, flags, &file, 0).unwrap() }.as_ptr() as usize;
+    // As a rebuild or an update does while the program runs.
+    std::fs::remove_file(&path).unwrap();
+    let regions = me().regions().unwrap();
+    unmap_pages(at, 4096);
+    let r = regions.iter().find(|r| r.start == at).unwrap();
+    assert_eq!(r.path.as_ref(), Some(&path));
+    assert!(r.name.ends_with(" (deleted)"), "{}", r.name);
 }
 
 #[test]

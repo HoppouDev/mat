@@ -3,7 +3,7 @@
 use std::fs::OpenOptions;
 use std::io::{self, IoSlice, IoSliceMut, Read};
 use std::os::unix::fs::FileExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use nix::errno::Errno;
 use nix::sys::uio::{RemoteIoVec, process_vm_readv, process_vm_writev};
@@ -32,6 +32,12 @@ fn read_lossy(p: &Process, file: &str) -> ProcResult<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Returns the file a link or mapping names, without the marker the kernel adds once that file was deleted or replaced.
+fn file_of(path: &Path) -> PathBuf {
+    let path = path.to_string_lossy();
+    path.strip_suffix(" (deleted)").unwrap_or(&path).into()
+}
+
 /// Returns every region in `/proc/<pid>/maps`.
 pub(crate) fn regions(pid: Pid) -> Result<Vec<Region>> {
     let maps = Process::new(pid.as_raw())
@@ -53,7 +59,7 @@ pub(crate) fn regions(pid: Pid) -> Result<Vec<Region>> {
                 other => format!("{other:?}"),
             },
             path: match m.pathname {
-                MMapPath::Path(p) => Some(p),
+                MMapPath::Path(p) => Some(file_of(&p)),
                 _ => None,
             },
         })
@@ -155,7 +161,7 @@ pub(crate) fn start_time(pid: Pid) -> Option<u64> {
 /// Returns the executable's file name.
 pub(crate) fn exe_name(pid: Pid) -> Option<String> {
     let exe = Process::new(pid.as_raw()).and_then(|p| p.exe()).ok()?;
-    Some(exe.file_name()?.to_string_lossy().into_owned())
+    Some(file_of(&exe).file_name()?.to_string_lossy().into_owned())
 }
 
 /// Returns every process in `/proc` with its comm, exe file name and arguments.
