@@ -218,6 +218,7 @@ The server refuses every other process and doesn't list it, and it doesn't start
 A name is what the process calls itself, so allow only names you trust.
 It speaks [MCP](https://modelcontextprotocol.io/specification) 2026-07-28 and also serves 2025-11-25 clients.
 Check that it can read a target when your client starts it, because a sandbox that sets no_new_privs drops file capabilities.
+A scan for an unknown value keeps up to six copies of the target's writable memory in `/var/tmp`, or in `TMPDIR` if you set it, until the server exits or a new scan starts.
 
 > [!CAUTION]
 > Everything a tool returns goes to the model provider.

@@ -2,6 +2,7 @@
 //!
 //! Each step is a candidate list or a snapshot file.
 
+use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -139,7 +140,7 @@ impl Search {
         self.current()
     }
 
-    /// Returns a fresh path in this server's private temp dir, which only the user can read.
+    /// Returns a fresh path in this search's private folder, which only the user can read.
     fn snapshot_path(&mut self) -> anyhow::Result<PathBuf> {
         let dir = match &self.dir {
             Some(dir) => dir,
@@ -148,9 +149,10 @@ impl Search {
                 static SEARCHES: AtomicUsize = AtomicUsize::new(0);
                 let n = SEARCHES.fetch_add(1, Ordering::Relaxed);
                 let name = format!("mat-mcp-{}-{n}", std::process::id());
-                let dir = std::env::temp_dir().join(name);
-                private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
-                self.dir.insert(dir)
+                // Only Unix names the temp folder this way.
+                let chosen = std::env::var_os("TMPDIR").filter(|_| cfg!(unix));
+                let roots = snapshot_roots(chosen.as_deref());
+                self.dir.insert(create_in_first(&roots, &name)?)
             }
         };
         self.made += 1;
@@ -233,6 +235,29 @@ fn not_cancelled(progress: Option<&Progress>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Returns the folders that may hold snapshots, best first, or only the one the user has `chosen`.
+// A snapshot is as large as the target's memory, so it belongs in `/var/tmp`, while `/tmp` is often kept in memory itself.
+fn snapshot_roots(chosen: Option<&OsStr>) -> Vec<PathBuf> {
+    match chosen {
+        Some(dir) => vec![dir.into()],
+        None if cfg!(unix) => vec!["/var/tmp".into(), std::env::temp_dir()],
+        None => vec![std::env::temp_dir()],
+    }
+}
+
+/// Creates the private folder `name` in the first of `roots` where that works, and returns its path.
+fn create_in_first(roots: &[PathBuf], name: &str) -> anyhow::Result<PathBuf> {
+    let mut failed = Vec::new();
+    for root in roots {
+        let dir = root.join(name);
+        match private_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) => failed.push(format!("creating {}: {e}", dir.display())),
+        }
+    }
+    bail!(failed.join(", "))
+}
+
 /// Creates `dir` readable only by the user.
 #[cfg(unix)]
 fn private_dir(dir: &Path) -> std::io::Result<()> {
@@ -250,6 +275,23 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use std::io::{Read, Seek, Write};
+
+    #[test]
+    fn snapshots_go_to_disk_unless_the_user_chose_a_folder() {
+        assert_eq!(snapshot_roots(Some("/x/y".as_ref())), [Path::new("/x/y")]);
+        let roots = snapshot_roots(None);
+        assert_eq!(roots.last(), Some(&std::env::temp_dir()));
+        assert_eq!(roots[0] == Path::new("/var/tmp"), cfg!(unix));
+        // A sandbox may allow only the temp folder.
+        let name = format!("mat-mcp-roots-{}", std::process::id());
+        let roots = ["/no/such/folder".into(), std::env::temp_dir()];
+        let dir = create_in_first(&roots, &name).unwrap();
+        let is_there = dir.is_dir();
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(is_there && dir.starts_with(std::env::temp_dir()));
+        let err = create_in_first(&roots[..1], &name).unwrap_err();
+        assert!(err.to_string().contains("/no/such/folder"), "{err}");
+    }
 
     #[test]
     fn a_snapshot_reads_back_and_leaves_no_file() {
