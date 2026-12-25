@@ -35,3 +35,16 @@ fn write_across_pages(bencher: divan::Bencher<'_, '_>) {
             .expect("the buffer is writable");
     });
 }
+
+/// Writes across a page boundary through the new interface, which looks up only the mappings it needs.
+#[divan::bench]
+fn next_write_across_pages(bencher: divan::Bencher<'_, '_>) {
+    let pid = Pid::current().expect("this process's pid fits a Pid");
+    let p = mat::next::Process::open(pid).expect("a process can always open itself");
+    let buf = vec![0u8; 2 * PAGE];
+    let boundary = (buf.as_ptr() as usize / PAGE + 1) * PAGE;
+    bencher.bench_local(|| {
+        p.write_bytes(boundary - 4, &[7; 8])
+            .expect("the buffer is writable");
+    });
+}

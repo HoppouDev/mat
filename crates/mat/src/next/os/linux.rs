@@ -16,6 +16,9 @@ use crate::error::Fatal;
 use crate::next::{Addr, Backing, Error, ReadAt, Region, Result};
 use crate::{Pid, ProcessInfo};
 
+#[path = "query.rs"]
+mod query;
+
 /// Requests one system call covers.
 // It is the kernel's `IOV_MAX`, the most iovecs `process_vm_readv` accepts.
 const READ_BATCH: usize = 1024;
@@ -135,13 +138,27 @@ pub(crate) fn read_many(pid: Pid, reads: &mut [ReadAt<'_>]) -> io::Result<()> {
     Ok(())
 }
 
-/// Returns the regions overlapping `range`.
-///
-/// The maps file is read whole either way.
-pub(crate) fn regions_in(pid: Pid, range: Range<Addr>) -> Result<Vec<Region>> {
+/// Returns the regions overlapping `range`, without names where the kernel can look them up one by one.
+pub(crate) fn regions_in(pid: Pid, range: &Range<Addr>) -> Result<Vec<Region>> {
+    let maps = Process::new(pid.as_raw())
+        .and_then(|p| p.open_relative("maps"))
+        .map_err(|e| proc_error(pid, e))?;
+    if let Some(found) = query::regions_in(&maps, range).map_err(|e| Error::from_os(pid, e))? {
+        return Ok(found);
+    }
     let mut all = regions(pid)?;
     all.retain(|r| r.start < range.end && range.start < r.end);
     Ok(all)
+}
+
+/// Returns the parts of `range` with pages the target has touched, or `None` when the kernel can't tell.
+pub(crate) fn touched(pid: Pid, range: &Range<Addr>) -> Result<Option<Vec<Range<Addr>>>> {
+    let pagemap = Process::new(pid.as_raw()).and_then(|p| p.open_relative("pagemap"));
+    // Without the file the pages are read instead, which reports a process that is gone.
+    let Ok(pagemap) = pagemap else {
+        return Ok(None);
+    };
+    query::touched(&pagemap, range).map_err(|e| Error::from_os(pid, e))
 }
 
 /// Writes `data` at `at` and returns the bytes written.

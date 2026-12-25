@@ -17,7 +17,7 @@ divan = "0.1.21"
 # decoder and Intel formatter only, mat never assembles code (hard rule 1)
 iced-x86 = { version = "1.22.0", default-features = false, features = ["decoder", "intel", "std"] }
 mat = { path = "crates/mat" }
-nix = { version = "0.32.0", features = ["process", "uio"] }
+nix = { version = "0.32.0", features = ["ioctl", "process", "uio"] }
 procfs = { version = "0.18.0", default-features = false }
 serde = { version = "1.0.229", default-features = false }
 serde_json = "1.0.157"

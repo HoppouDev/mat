@@ -127,7 +127,7 @@ pub(crate) fn regions(pid: Pid) -> Result<Vec<Region>> {
 }
 
 /// Returns the regions overlapping `range`, without file names, so a write check stays cheap.
-pub(crate) fn regions_in(pid: Pid, range: Range<Addr>) -> Result<Vec<Region>> {
+pub(crate) fn regions_in(pid: Pid, range: &Range<Addr>) -> Result<Vec<Region>> {
     // Above the host's own address space nothing is mapped.
     let host = |at: Addr| usize::try_from(at.get()).unwrap_or(usize::MAX);
     query(pid, host(range.start), host(range.end), Names::Skip)
@@ -195,6 +195,11 @@ fn query(pid: Pid, from: usize, until: usize, names: Names) -> Result<Vec<Region
         addr = end;
     }
     Ok(out)
+}
+
+/// Returns nothing, because the Windows hard rules allow no query for it.
+pub(crate) fn touched(_pid: Pid, _range: &Range<Addr>) -> Result<Option<Vec<Range<Addr>>>> {
+    Ok(None)
 }
 
 /// Fills each of `reads` up to its first unreadable byte.

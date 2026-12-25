@@ -618,3 +618,54 @@ fn a_process_that_exited_is_not_running() {
     child.wait().unwrap();
     assert!(before && !p.is_running());
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn only_touched_pages_count_as_touched() {
+    use nix::sys::mman::{MapFlags, ProtFlags, mmap_anonymous};
+    let p = me();
+    let len = 64 * 4096;
+    let rw = ProtFlags::PROT_READ | ProtFlags::PROT_WRITE;
+    let size = std::num::NonZeroUsize::new(len).unwrap();
+    // SAFETY: A new mapping in this process that no Rust reference points into.
+    let at = unsafe { mmap_anonymous(None, size, rw, MapFlags::MAP_PRIVATE).unwrap() };
+    let base = at.as_ptr() as usize;
+    for page in [3, 4, 40] {
+        p.write(base + page * 4096, &1u8).unwrap();
+    }
+    // Reading an untouched page maps the shared page of zeros, which still holds nothing.
+    assert_eq!(p.read::<u8>(base + 10 * 4096).unwrap(), 0);
+    let range = Addr::from(base)..Addr::from(base + len);
+    let touched = p.touched(range).unwrap();
+    unmap_pages(base, len);
+    // Linux before 6.7 can't tell.
+    let Some(touched) = touched else { return };
+    let page = |n: usize| Addr::from(base + n * 4096);
+    assert_eq!(touched, [page(3)..page(5), page(40)..page(41)]);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn one_mapping_is_looked_up_as_the_whole_list_has_it() {
+    let p = me();
+    let base = rw_then_ro_pages();
+    let range = Addr::from(base + 8)..Addr::from(base + 4100);
+    let found = os::regions_in(p.pid(), &range).unwrap();
+    let all = p.regions().unwrap();
+    let listed = all
+        .iter()
+        .filter(|r| r.start < range.end && range.start < r.end);
+    let known = |r: &Region| (r.start, r.end, r.perms(), r.shared);
+    let (found, listed): (Vec<_>, Vec<_>) = (
+        found.iter().map(known).collect(),
+        listed.map(known).collect(),
+    );
+    unmap_pages(base, 8192);
+    assert_eq!(found, listed);
+    assert_eq!(found.len(), 2);
+    assert!(
+        os::regions_in(p.pid(), &(Addr::new(0x10)..Addr::new(0x20)))
+            .unwrap()
+            .is_empty()
+    );
+}

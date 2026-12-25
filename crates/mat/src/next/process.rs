@@ -1,5 +1,7 @@
 //! A running process as a target, and the only code that writes to one.
 
+use std::ops::Range;
+
 use bytemuck::NoUninit;
 
 use super::map::base_name;
@@ -220,7 +222,7 @@ impl Process {
             .checked_add(len as u64)
             .ok_or_else(|| Error::Overflow(format!("{at} + {len} bytes")))?;
         let mut covered = at;
-        for r in os::regions_in(self.pid(), at..end)? {
+        for r in os::regions_in(self.pid(), &(at..end))? {
             if r.contains(covered) {
                 check(&r)?;
                 covered = r.end;
@@ -252,6 +254,10 @@ impl Memory for Process {
 
     fn run(&self) -> &Run {
         &self.run
+    }
+
+    fn touched(&self, range: Range<Addr>) -> Result<Option<Vec<Range<Addr>>>> {
+        os::touched(self.pid(), &range)
     }
 }
 
