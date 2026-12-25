@@ -4,7 +4,7 @@ use super::memory::zeroed;
 use super::{Addr, Backing, Memory, PAGE, ReadAt, Region, Result, Width};
 
 /// Bytes read where a file is mapped, as many as a DOS header and a 64-bit ELF header have.
-const HEADER_LEN: usize = 0x40;
+pub(crate) const HEADER_LEN: usize = 0x40;
 /// Offset of `e_lfanew`, the PE header's offset, in the DOS header.
 const E_LFANEW: usize = 0x3c;
 /// Bytes of the PE signature, file header and optional header up to `SizeOfImage`.
@@ -37,9 +37,9 @@ const PT_LOAD: u64 = 1;
 const PF_X: u64 = 1;
 
 /// Where an ELF class keeps the fields of its headers.
-struct ElfFields {
+pub(crate) struct ElfFields {
     /// Reads a field as wide as an address.
-    word: fn(&[u8], usize) -> u64,
+    pub word: fn(&[u8], usize) -> u64,
     /// Offsets in the ELF header.
     phoff: usize,
     phentsize: usize,
@@ -49,9 +49,9 @@ struct ElfFields {
     /// Offsets in a program header.
     flags: usize,
     offset: usize,
-    vaddr: usize,
+    pub vaddr: usize,
     filesz: usize,
-    memsz: usize,
+    pub memsz: usize,
 }
 
 const ELF32: ElfFields = ElfFields {
@@ -108,11 +108,11 @@ fn le<const N: usize>(b: &[u8], o: usize) -> [u8; N] {
         .expect("callers check the header length before reading a field")
 }
 
-fn u16_at(b: &[u8], o: usize) -> u64 {
+pub(crate) fn u16_at(b: &[u8], o: usize) -> u64 {
     u16::from_le_bytes(le(b, o)).into()
 }
 
-fn u32_at(b: &[u8], o: usize) -> u64 {
+pub(crate) fn u32_at(b: &[u8], o: usize) -> u64 {
     u32::from_le_bytes(le(b, o)).into()
 }
 
@@ -121,7 +121,7 @@ fn u64_at(b: &[u8], o: usize) -> u64 {
 }
 
 /// Returns the `len` bytes at `at`, or `None` unless all of them are readable.
-fn part(mem: &impl Memory, at: Addr, len: usize) -> Result<Option<Vec<u8>>> {
+pub(crate) fn part(mem: &impl Memory, at: Addr, len: usize) -> Result<Option<Vec<u8>>> {
     let mut bytes = zeroed(len)?;
     let mut read = [ReadAt::new(at, &mut bytes)];
     mem.read_many(&mut read)?;
@@ -130,7 +130,11 @@ fn part(mem: &impl Memory, at: Addr, len: usize) -> Result<Option<Vec<u8>>> {
 }
 
 /// Returns the address of the PE header behind the DOS header `dos` at `base`, and its bytes.
-fn pe_header(mem: &impl Memory, base: Addr, dos: &[u8]) -> Result<Option<(Addr, Vec<u8>)>> {
+pub(crate) fn pe_header(
+    mem: &impl Memory,
+    base: Addr,
+    dos: &[u8],
+) -> Result<Option<(Addr, Vec<u8>)>> {
     let at = base.checked_add(u32_at(dos, E_LFANEW));
     let Some(at) = at.filter(|_| dos.starts_with(b"MZ")) else {
         return Ok(None);
@@ -142,7 +146,7 @@ fn pe_header(mem: &impl Memory, base: Addr, dos: &[u8]) -> Result<Option<(Addr, 
 
 /// Returns the pointer width that the PE header `nt` gives.
 // The machine type says 32-bit for managed programs that run as 64-bit ones, and only the magic is right for them once loaded.
-fn pe_width(nt: &[u8]) -> Option<Width> {
+pub(crate) fn pe_width(nt: &[u8]) -> Option<Width> {
     match u16_at(nt, PE_OPTIONAL) {
         0x10b => Some(Width::W32),
         0x20b => Some(Width::W64),
@@ -151,7 +155,7 @@ fn pe_width(nt: &[u8]) -> Option<Width> {
 }
 
 /// Returns the pointer width that the ELF header `eh` gives.
-fn elf_width(eh: &[u8]) -> Option<Width> {
+pub(crate) fn elf_width(eh: &[u8]) -> Option<Width> {
     match (eh[EI_DATA], eh[EI_CLASS]) {
         (1, 1) => Some(Width::W32),
         (1, 2) => Some(Width::W64),
@@ -214,6 +218,18 @@ fn pe_layout(mem: &impl Memory, at: Addr, nt: &[u8]) -> Result<Layout> {
 
 /// Returns the layout of the little-endian ELF image with the header `eh` at `base`, or `None` for one the OS can't load.
 fn elf_layout(mem: &impl Memory, base: Addr, eh: &[u8]) -> Result<Option<Layout>> {
+    let headers = elf_headers(mem, base, eh)?;
+    Ok(headers.and_then(|(ph, entry, f)| loaded_segments(&ph, entry, &f)))
+}
+
+/// Returns the program headers of the ELF image with the header `eh` at `base`, the bytes of each, and where their fields are.
+///
+/// It gives `None` for an image the OS can't load.
+pub(crate) fn elf_headers(
+    mem: &impl Memory,
+    base: Addr,
+    eh: &[u8],
+) -> Result<Option<(Vec<u8>, usize, ElfFields)>> {
     let f = match eh[EI_CLASS] {
         1 => ELF32,
         2 => ELF64,
@@ -227,7 +243,7 @@ fn elf_layout(mem: &impl Memory, base: Addr, eh: &[u8]) -> Result<Option<Layout>
         return Ok(None);
     };
     let headers = part(mem, table, entry * count)?;
-    Ok(headers.and_then(|ph| loaded_segments(&ph, entry, &f)))
+    Ok(headers.map(|ph| (ph, entry, f)))
 }
 
 /// Returns the layout that the program headers `ph`, of `entry` bytes each, describe.

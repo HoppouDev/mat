@@ -714,3 +714,115 @@ fn chains_from_statics_of_this_program_are_found() {
     assert!(found.is_sorted_by_key(depth));
     std::hint::black_box((&obj, &block));
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_patch_is_applied_whole_or_not_at_all_and_undone() {
+    let p = me();
+    let (base, other) = (read_only_page(), read_only_page());
+    let patch = Patch::new().replace(base + 4, &[0; 4], &[1, 0, 2, 3]);
+    let patch = patch.unwrap().replace(other, &[0], &[9]).unwrap();
+    let held = || (p.read::<u64>(base).unwrap(), p.read::<u8>(other).unwrap());
+    patch.apply(&p).unwrap();
+    assert_eq!(held(), (0x0302_0001_0000_0000, 9));
+    assert!(matches!(patch.apply(&p), Err(Error::Mismatch { .. })));
+    patch.undo(&p).unwrap();
+    assert_eq!(held(), (0, 0));
+    // The second part does not hold what is expected, so the first is left alone.
+    let wrong = patch.replace(other + 1, &[7], &[8]).unwrap();
+    let refused = wrong.apply(&p).unwrap_err();
+    assert!(matches!(refused, Error::Mismatch { at } if at == Addr::from(other + 1)));
+    assert_eq!(held(), (0, 0));
+    for page in [base, other] {
+        unmap_pages(page, 4096);
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_patch_that_fails_halfway_is_taken_back() {
+    use nix::sys::mman::{MapFlags, ProtFlags, mmap_anonymous};
+    let p = me();
+    let base = read_only_page();
+    let page = std::num::NonZeroUsize::new(4096).unwrap();
+    let (prot, flags) = (ProtFlags::PROT_READ, MapFlags::MAP_SHARED);
+    // SAFETY: A new mapping in this process that no Rust reference points into.
+    let shared = unsafe { mmap_anonymous(None, page, prot, flags).unwrap() };
+    let shared = shared.as_ptr() as usize;
+    let patch = Patch::new().replace(base, &[0], &[1]).unwrap();
+    // A shared mapping can be read but must never be patched.
+    let patch = patch.replace(shared, &[0], &[1]).unwrap();
+    assert!(matches!(patch.apply(&p), Err(Error::Shared { .. })));
+    assert_eq!(p.read::<u8>(base).unwrap(), 0);
+    unmap_pages(base, 4096);
+    unmap_pages(shared, 4096);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn symbols_of_the_c_library_are_where_it_runs_them() {
+    let p = me();
+    let map = p.map().unwrap();
+    let expr: Expr = "libc.so.6!getpid".parse().unwrap();
+    // A statically linked C library exports nothing.
+    if map.module("libc.so.6").is_err() {
+        return;
+    }
+    let at = expr.resolve(&p, &map).unwrap().at;
+    assert_eq!(at, Addr::from(nix::libc::getpid as *const () as usize));
+}
+
+#[test]
+#[cfg(windows)]
+fn symbols_of_a_system_module_are_in_its_code() {
+    let p = me();
+    let map = p.map().unwrap();
+    let expr: Expr = "kernel32.dll!GetProcAddress".parse().unwrap();
+    let at = expr.resolve(&p, &map).unwrap().at;
+    assert!(map.region_at(at).unwrap().executable);
+    assert_eq!(
+        map.locate(at).unwrap().0.name().to_lowercase(),
+        "kernel32.dll"
+    );
+}
+
+#[cfg(feature = "disasm")]
+static CODE_TARGET: AtomicUsize = AtomicUsize::new(0);
+
+/// Reaches `CODE_TARGET` through a RIP-relative operand on x86-64, with a number that no other function has.
+#[cfg(feature = "disasm")]
+#[inline(never)]
+fn read_code_target() -> usize {
+    CODE_TARGET.load(Ordering::Relaxed) ^ 0x5a7e_c0de
+}
+
+#[test]
+#[cfg(feature = "disasm")]
+fn signatures_find_a_static_again_through_its_code() {
+    let p = me();
+    assert_eq!(read_code_target(), 0x5a7e_c0de);
+    let data = Addr::from(CODE_TARGET.as_ptr() as usize);
+    let func = Addr::from(read_code_target as *const () as usize);
+    let insns = disassemble(&p, func, 32).unwrap();
+    assert_eq!(insns[0].at, func);
+    assert!(insns.iter().any(|i| i.target == Some(data)), "{insns:#?}");
+
+    let map = p.map().unwrap();
+    let module = map.locate(data).unwrap().0;
+    let refs = code_refs(&p, &map, module, data, None).unwrap();
+    let mut inside = refs.iter().filter(|r| r.insn - func < 0x100);
+    assert!(inside.any(|r| matches!(r.resolve, Resolve::Rip { .. })));
+
+    let found = signatures(&p, &map, module, data, None).unwrap();
+    assert!(!found.is_empty() && found.len() <= 3);
+    let opts = SearchOptions {
+        scope: Scope::Module(module.name().into_owned()),
+        ..Default::default()
+    };
+    for s in &found {
+        assert_eq!(find(&p, &s.pattern, &opts).unwrap(), [s.anchor]);
+        assert_eq!(s.resolve.follow(&p, s.anchor).unwrap(), data);
+    }
+    let code = signatures(&p, &map, module, func, None).unwrap();
+    assert_eq!((code[0].anchor, code[0].resolve), (func, Resolve::Here));
+}

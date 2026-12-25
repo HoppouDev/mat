@@ -2,11 +2,14 @@
 //!
 //! `[x]` reads the pointer at `x`.
 //! A `+` or `-` ends a module name only before a number or `[`, so `libstdc++.so.6` works.
+//! `module.dll!name` is a symbol the module exports.
 //! Names with spaces are quoted.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 
+use super::symbols::find_symbol;
 use super::{Addr, Error, Map, Memory, Result};
 use crate::ParseError;
 
@@ -21,6 +24,13 @@ pub enum Expr {
     Num(u64),
     /// Base of the module with this file name, ignoring case.
     Module(String),
+    /// A symbol that a module exports.
+    Symbol {
+        /// The module's file name, ignoring case.
+        module: String,
+        /// The symbol's name.
+        name: String,
+    },
     /// The pointer stored at an address.
     Deref(Box<Expr>),
     /// The sum of two expressions.
@@ -64,7 +74,7 @@ impl Expr {
     pub fn uses_modules(&self) -> bool {
         match self {
             Expr::Num(_) => false,
-            Expr::Module(_) => true,
+            Expr::Module(_) | Expr::Symbol { .. } => true,
             Expr::Deref(e) => e.uses_modules(),
             Expr::Add(a, b) | Expr::Sub(a, b) => a.uses_modules() || b.uses_modules(),
         }
@@ -74,7 +84,7 @@ impl Expr {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NoModule`], [`Error::Overflow`] or a read error when a step fails.
+    /// Returns [`Error::NoModule`], [`Error::NoSymbol`], [`Error::Overflow`] or a read error when a step fails.
     pub fn resolve(&self, mem: &impl Memory, map: &Map) -> Result<Resolved> {
         let mut reads = Vec::new();
         let at = self.eval(mem, map, &mut reads)?;
@@ -89,6 +99,7 @@ impl Expr {
         Ok(match self {
             Expr::Num(n) => Addr::new(*n),
             Expr::Module(name) => map.module(name)?.base,
+            Expr::Symbol { module, name } => find_symbol(mem, map.module(module)?, name)?,
             Expr::Deref(e) => {
                 let at = e.eval(mem, map, path)?;
                 path.push(at);
@@ -135,17 +146,20 @@ impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Expr::Num(n) => write!(f, "{n:#x}"),
-            Expr::Module(name) => {
-                if Expr::parse(name).ok().as_ref() == Some(self) {
-                    f.write_str(name)
-                } else {
-                    write!(f, "\"{name}\"")
-                }
-            }
+            Expr::Module(name) => f.write_str(&quoted(name)),
+            Expr::Symbol { module, name } => write!(f, "{}!{}", quoted(module), quoted(name)),
             Expr::Deref(e) => write!(f, "[{e}]"),
             Expr::Add(a, b) => write!(f, "{a}+{b}"),
             Expr::Sub(a, b) => write!(f, "{a}-{b}"),
         }
+    }
+}
+
+/// Returns `name` as an expression spells it, in quotes unless it reads as a name without them.
+fn quoted(name: &str) -> Cow<'_, str> {
+    match Expr::parse(name) {
+        Ok(Expr::Module(plain)) if plain == name => Cow::Borrowed(name),
+        _ => Cow::Owned(format!("\"{name}\"")),
     }
 }
 
@@ -199,15 +213,7 @@ fn term(b: &[u8], pos: &mut usize) -> std::result::Result<Expr, &'static str> {
             *pos += 1;
             Ok(Expr::Deref(Box::new(e)))
         }
-        Some(b'"') => {
-            let start = *pos + 1;
-            let len = b[start..]
-                .iter()
-                .position(|&c| c == b'"')
-                .ok_or("missing closing quote")?;
-            *pos = start + len + 1;
-            Ok(Expr::Module(utf8(&b[start..start + len])))
-        }
+        Some(b'"') => symbol_or_module(b, pos),
         Some(_) => {
             if let Some((n, end)) = number_at(b, *pos) {
                 *pos = end;
@@ -216,29 +222,51 @@ fn term(b: &[u8], pos: &mut usize) -> std::result::Result<Expr, &'static str> {
             if matches!(b.get(*pos..*pos + 2), Some(b"0x" | b"0X")) {
                 return Err("bad hex number");
             }
-            let start = *pos;
-            while let Some(&c) = b.get(*pos) {
-                let ends_name = match c {
-                    b'[' | b']' | b'"' => true,
-                    c if c.is_ascii_whitespace() => true,
-                    b'+' | b'-' => {
-                        let mut k = *pos + 1;
-                        skip_ws(b, &mut k);
-                        b.get(k) == Some(&b'[') || number_at(b, k).is_some()
-                    }
-                    _ => false,
-                };
-                if ends_name {
-                    break;
-                }
-                *pos += 1;
-            }
-            if *pos == start {
-                return Err("expected an address, module or [pointer]");
-            }
-            Ok(Expr::Module(utf8(&b[start..*pos])))
+            symbol_or_module(b, pos)
         }
     }
+}
+
+/// Parses a module's name, and the symbol's after a `!`.
+fn symbol_or_module(b: &[u8], pos: &mut usize) -> std::result::Result<Expr, &'static str> {
+    let module = name(b, pos)?;
+    if b.get(*pos) != Some(&b'!') {
+        return Ok(Expr::Module(module));
+    }
+    *pos += 1;
+    let name = name(b, pos).map_err(|_| "expected a symbol after !")?;
+    Ok(Expr::Symbol { module, name })
+}
+
+/// Parses one name, in quotes or up to what ends it.
+fn name(b: &[u8], pos: &mut usize) -> std::result::Result<String, &'static str> {
+    if b.get(*pos) == Some(&b'"') {
+        let start = *pos + 1;
+        let len = (b[start..].iter().position(|&c| c == b'"')).ok_or("missing closing quote")?;
+        *pos = start + len + 1;
+        return Ok(utf8(&b[start..start + len]));
+    }
+    let start = *pos;
+    while let Some(&c) = b.get(*pos) {
+        let ends_name = match c {
+            b'[' | b']' | b'"' | b'!' => true,
+            c if c.is_ascii_whitespace() => true,
+            b'+' | b'-' => {
+                let mut k = *pos + 1;
+                skip_ws(b, &mut k);
+                b.get(k) == Some(&b'[') || number_at(b, k).is_some()
+            }
+            _ => false,
+        };
+        if ends_name {
+            break;
+        }
+        *pos += 1;
+    }
+    if *pos == start {
+        return Err("expected an address, module or [pointer]");
+    }
+    Ok(utf8(&b[start..*pos]))
 }
 
 fn utf8(b: &[u8]) -> String {
@@ -332,6 +360,34 @@ mod tests {
         assert_eq!(parse_number("1_000").unwrap(), 1000);
         for bad in ["", "0x", "12a", "-1", "0x10+1"] {
             assert!(parse_number(bad).is_err(), "{bad:?} parsed");
+        }
+    }
+
+    #[test]
+    fn symbols_follow_their_module() {
+        let symbol = |module: &str, name: &str| Expr::Symbol {
+            module: module.into(),
+            name: name.into(),
+        };
+        for (text, expected) in [
+            ("libc.so.6!malloc", symbol("libc.so.6", "malloc")),
+            (
+                "\"my module.dll\"!?run@@YAXXZ",
+                symbol("my module.dll", "?run@@YAXXZ"),
+            ),
+            ("app!\"operator new\"", symbol("app", "operator new")),
+            ("app!\"12\"", symbol("app", "12")),
+            ("\"a!b\"", Expr::Module("a!b".into())),
+        ] {
+            let parsed = Expr::parse(text).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(parsed.to_string(), text);
+            assert!(parsed.uses_modules());
+        }
+        let sum = Expr::parse("[libc.so.6!environ+0x10]").unwrap();
+        assert_eq!(sum.to_string(), "[libc.so.6!environ+0x10]");
+        for bad in ["app!", "!name", "app!+1", "app!a!b", "app!\"open"] {
+            assert!(Expr::parse(bad).is_err(), "{bad:?} parsed");
         }
     }
 

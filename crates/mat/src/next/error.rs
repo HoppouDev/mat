@@ -99,6 +99,14 @@ pub enum Error {
         /// How many modules have it.
         count: usize,
     },
+    /// The module exports no symbol with this name.
+    #[error("no symbol {name} in {module}")]
+    NoSymbol {
+        /// The module's name.
+        module: String,
+        /// The name asked for.
+        name: String,
+    },
     /// No running process has this name.
     #[error("no process named {0}")]
     NoProcess(String),
@@ -131,6 +139,20 @@ pub enum Error {
         limit: usize,
         /// How many pointers the chains of that level follow.
         level: usize,
+    },
+    /// No pattern from `at` within `max_len` bytes matches only there.
+    #[error("no signature at {at} within {max_len} bytes matches only once")]
+    NotUnique {
+        /// The signature's anchor.
+        at: Addr,
+        /// The longest pattern tried.
+        max_len: usize,
+    },
+    /// The bytes a patch would replace are not the ones it expects.
+    #[error("{at} does not hold the bytes the patch expects")]
+    Mismatch {
+        /// Where the bytes start.
+        at: Addr,
     },
     /// A file that is no dump or session of this version.
     #[error("{0}")]
