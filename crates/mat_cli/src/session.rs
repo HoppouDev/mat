@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use mat::{Cand, Pid, Process, Value, ValueType};
 
-use crate::files::{with_suffix, write_beside};
+use crate::files::{Readers, is_device, open_device, with_suffix, write_beside};
 
 /// The header's start, with the format version.
 const MAGIC: &str = "# mat 2";
@@ -40,8 +40,13 @@ impl Session {
     /// Saves the session and moves the one before it into the history.
     ///
     /// A failed write keeps the old session current and deletes this one's snapshot, which nothing else names.
+    /// A device such as `/dev/null` is written in place and has no history.
     pub(crate) fn save(&self, path: &Path) -> anyhow::Result<()> {
-        let saved = write_beside(path, |file| self.write(file)).and_then(|(tmp, ())| {
+        if is_device(path) {
+            return self.write(&mut open_device(path)?);
+        }
+        let written = write_beside(path, Readers::User, |file| self.write(file));
+        let saved = written.and_then(|(tmp, ())| {
             push_history(path)?;
             std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
         });
@@ -323,6 +328,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(back, s);
         assert_eq!(named, Some(snap));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_device_is_written_in_place_and_never_moved() {
+        let dir = std::env::temp_dir().join(format!("mat-cli-device-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A link, because only root could show what happens to the device itself.
+        let path = dir.join("cands.txt");
+        std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+        let s = Session {
+            pid: Pid::new(42).unwrap(),
+            start: None,
+            ty: ValueType::U8,
+            align: None,
+            snapshot: None,
+            cands: vec![(0x10, Value::U8(5))],
+        };
+        let saved = s.save(&path);
+        let (is_link, files) = (path.is_symlink(), std::fs::read_dir(&dir).unwrap().count());
+        std::fs::remove_dir_all(&dir).unwrap();
+        saved.unwrap();
+        assert!(is_link && files == 1, "link {is_link}, {files} files");
     }
 
     #[test]

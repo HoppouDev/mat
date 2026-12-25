@@ -3,6 +3,7 @@
 //! Only `write` changes a target (hard rule 1).
 
 use std::fs::File;
+use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -19,7 +20,7 @@ use crate::args::{
     OffsetArgs, PsArgs, PtrscanArgs, ReadArgs, RefsArgs, ResolveArgs, ScanCmd, SessionArgs,
     SigArgs, Target, TargetArgs, WatchArgs, WriteArgs, shell_word,
 };
-use crate::files::{replace_private, with_suffix, write_beside};
+use crate::files::{Readers, follow_link, is_device, replace, write_beside};
 use crate::output::{SHOW, hexdump, joined, outln, print_json, readable, report, with_progress};
 use crate::session::{self, Session, new_snapshot_path};
 
@@ -249,7 +250,7 @@ pub(crate) fn write(ctx: &Ctx, a: &WriteArgs) -> anyhow::Result<()> {
 pub(crate) fn dump(ctx: &Ctx, a: &DumpArgs) -> anyhow::Result<()> {
     let out = &a.out;
     let p = ctx.open(&a.target)?;
-    let total = replace_private(out, |file| {
+    let total = replace(out, Readers::User, |file| {
         with_progress(|progress| {
             let opts = ScanOptions {
                 scope: Scope::All,
@@ -273,7 +274,7 @@ pub(crate) fn offset(a: &OffsetArgs) -> anyhow::Result<()> {
 
 /// Starts a session.
 pub(crate) fn scan(ctx: &Ctx, a: &ScanCmd) -> anyhow::Result<()> {
-    let (ty, path) = (a.r#type, a.cands.as_path());
+    let (ty, path) = (a.r#type, &follow_link(&a.cands));
     let p = ctx.open(&a.target)?;
     let mut s = Session {
         pid: p.pid(),
@@ -284,6 +285,12 @@ pub(crate) fn scan(ctx: &Ctx, a: &ScanCmd) -> anyhow::Result<()> {
         cands: Vec::new(),
     };
     let cond = a.cond.to_cond(ty, a.args.tolerance)?;
+    if cond.is_none() && is_device(path) {
+        bail!(
+            "a snapshot needs a session file to go with, and {} is none",
+            path.display()
+        );
+    }
     with_progress(|progress| -> anyhow::Result<()> {
         let mut opts = a.args.options();
         opts.progress = Some(progress);
@@ -291,7 +298,8 @@ pub(crate) fn scan(ctx: &Ctx, a: &ScanCmd) -> anyhow::Result<()> {
             Some(cond) => s.cands = p.scan(ty, &cond, &opts)?,
             None => {
                 let snap = new_snapshot_path(path);
-                let (written, _) = write_beside(&snap, |file| Ok(p.dump(&opts, file)?))?;
+                let dump = |file: &mut File| Ok(p.dump(&opts, file)?);
+                let (written, _) = write_beside(&snap, Readers::User, dump)?;
                 std::fs::rename(&written, &snap)?;
                 s.snapshot = Some(snap);
             }
@@ -304,7 +312,7 @@ pub(crate) fn scan(ctx: &Ctx, a: &ScanCmd) -> anyhow::Result<()> {
 
 /// Narrows the session.
 pub(crate) fn filter(ctx: &Ctx, a: &FilterCmd) -> anyhow::Result<()> {
-    let path = a.cands.as_path();
+    let path = &follow_link(&a.cands);
     let mut s = Session::load(path)?;
     let p = ctx.open_pid(s.pid)?;
     s.check_same_run(&p)?;
@@ -314,7 +322,7 @@ pub(crate) fn filter(ctx: &Ctx, a: &FilterCmd) -> anyhow::Result<()> {
         Some(snap) => {
             let mut input =
                 File::open(&snap).with_context(|| format!("opening {}", snap.display()))?;
-            let (next, kept) = write_beside(&snap, |out| {
+            let (next, kept) = write_beside(&snap, Readers::User, |out| {
                 with_progress(|progress| {
                     let opts = ScanOptions {
                         align: s.align,
@@ -342,8 +350,9 @@ pub(crate) fn filter(ctx: &Ctx, a: &FilterCmd) -> anyhow::Result<()> {
 
 /// Steps the session back.
 pub(crate) fn undo(ctx: &Ctx, a: &SessionArgs) -> anyhow::Result<()> {
-    session::undo(&a.cands)?;
-    report(&Session::load(&a.cands)?, &a.cands, ctx.format)
+    let path = &follow_link(&a.cands);
+    session::undo(path)?;
+    report(&Session::load(path)?, path, ctx.format)
 }
 
 /// Shows the session.
@@ -607,10 +616,11 @@ fn verify_chains(p: &Process, addr: usize, out: &Path) -> anyhow::Result<Vec<Exp
 /// Saves `paths` to `out`, one per line, and prints the first ones.
 fn save_chains(ctx: &Ctx, paths: &[Expr], out: &Path) -> anyhow::Result<()> {
     let lines: Vec<String> = paths.iter().map(Expr::to_string).collect();
-    let tmp = with_suffix(out, ".tmp");
     let text: String = lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
-    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, out).with_context(|| format!("replacing {}", out.display()))?;
+    // Chains hold offsets and no memory, so others may read them.
+    replace(out, Readers::Anyone, |file| {
+        Ok(file.write_all(text.as_bytes())?)
+    })?;
     if ctx.json() {
         print_json(
             &json!({"count": lines.len(), "file": out, "chains": &lines[..lines.len().min(SHOW)]}),
@@ -646,4 +656,25 @@ pub(crate) fn resolve(ctx: &Ctx, a: &ResolveArgs) -> anyhow::Result<()> {
 /// Prints a shell completion script.
 pub(crate) fn completions(a: &CompletionsArgs) {
     clap_complete::generate(a.shell, &mut Cli::command(), "mat", &mut std::io::stdout());
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chains_can_go_to_a_device() {
+        let ctx = Ctx {
+            format: Format::Text,
+            ptr_size: None,
+        };
+        let link = std::env::temp_dir().join(format!("mat-cli-chains-{}", std::process::id()));
+        // A link, because only root could show what happens to the device itself.
+        std::os::unix::fs::symlink("/dev/null", &link).unwrap();
+        let saved = save_chains(&ctx, &[], &link);
+        let is_link = link.is_symlink();
+        std::fs::remove_file(&link).unwrap();
+        saved.unwrap();
+        assert!(is_link);
+    }
 }
