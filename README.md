@@ -28,10 +28,16 @@ Shell completions: `mat completions bash` (or `zsh`, `fish`, `elvish`, `powershe
 On Linux the kernel checks a memory read like a ptrace attach, so with `kernel.yama.ptrace_scope=1` reading a process that is not your child needs root or `CAP_SYS_PTRACE`, as the [Yama documentation](https://www.kernel.org/doc/html/latest/admin-guide/LSM/Yama.html) and [process_vm_readv(2)](https://man7.org/linux/man-pages/man2/process_vm_readv.2.html) describe:
 
 ```bash
+chmod 700 target/release/mat
 sudo setcap cap_sys_ptrace=ep target/release/mat
 ```
 
-Rebuilding replaces the binary and drops the capability.
+Rebuilding replaces the binary and drops both.
+
+> [!CAUTION]
+> With the capability set, everyone who can run the file can read and write the memory of any process on the machine, including those of root.
+> `chmod 700` keeps it to its owner, so set it first, and don't put such a file where others can run it.
+
 On Windows, processes of another user or a higher integrity level need `mat` to run elevated.
 
 ## Finding a value
@@ -200,7 +206,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - Draw hex views from `p.read_runs(addr, len)`, which also returns the readable runs.
 - `mat::processes()` lists processes for a picker.
 - Check `p.is_same_run()` before a write when the `Process` was opened long ago, because the pid can belong to a new process by then.
-- A GUI binary needs the same `setcap` as `mat` (see [Permissions](#permissions)).
+- A GUI binary needs the same `chmod` and `setcap` as `mat` (see [Permissions](#permissions)).
 
 ## MCP server
 
@@ -209,6 +215,7 @@ It never writes to the target.
 
 ```bash
 cargo build --release
+chmod 700 target/release/mat-mcp
 sudo setcap cap_sys_ptrace=ep target/release/mat-mcp
 ```
 
@@ -224,7 +231,7 @@ A scan for an unknown value keeps up to six copies of the target's writable memo
 > [!CAUTION]
 > Everything a tool returns goes to the model provider.
 > A call returns at most 4 KiB of target memory and there is no dump tool, but that memory can still hold secrets, so only allow programs whose memory you would share.
-> `setcap` lets everyone who can run the file read any process on the machine, so on a shared one keep others from running it, for example with `chmod 700`.
+> With the capability set, everyone who can run the file can read any process on the machine, which `chmod 700` prevents (see [Permissions](#permissions)).
 
 ## Development
 
