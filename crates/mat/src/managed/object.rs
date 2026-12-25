@@ -1,8 +1,13 @@
 //! What an object holds: its fields with those of its structs, the text of a string, and the items of an array.
 
+use std::collections::HashSet;
+
 use super::{DEPTH_MAX, Field, Kind, Managed, Place, Runtime, on};
+use crate::pieces::on_all_cores;
+use crate::search::refs;
+use crate::symbols::no_symbol;
 use crate::types::present;
-use crate::{Addr, Memory, Result, ValueType};
+use crate::{Addr, Error, Map, Memory, Region, Result, SearchOptions, ValueType};
 
 /// The most values listed for one object.
 const VALUES_MAX: usize = 4096;
@@ -10,6 +15,9 @@ const VALUES_MAX: usize = 4096;
 const TEXT_MAX: u64 = 64;
 /// The most bytes shown of a value whose type can't be told.
 const UNKNOWN_MAX: u64 = 16;
+
+/// Objects that one thread checks before it takes more.
+const OBJECTS_PER_THREAD: usize = 1024;
 
 /// How an array keeps its items.
 pub(super) struct Items {
@@ -31,6 +39,15 @@ pub(crate) struct Slot {
     pub offset: u64,
     pub size: u64,
     pub kind: Kind,
+}
+
+/// Whether an object is where something starts like one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Trust {
+    No,
+    /// Nothing speaks against it.
+    Maybe,
+    Yes,
 }
 
 /// What a reference leads to.
@@ -62,10 +79,7 @@ impl Managed {
                 return Ok(None);
             }
         }
-        let mut found = Values {
-            slots: Vec::new(),
-            pointer: mem.width().bytes() as u64,
-        };
+        let mut found = Values::new(mem);
         if on!(self, r => r.is_string(mem, class))? {
             let start = self.header(mem);
             found.push("length", start, Kind::Number(ValueType::I32));
@@ -119,6 +133,146 @@ impl Managed {
             Ok(Target::Text(text))
         };
         present(read())
+    }
+
+    /// Returns the address and name of each reference in the value called `name` at `at`, which may be a struct.
+    pub(super) fn references(
+        &self,
+        mem: &impl Memory,
+        name: &str,
+        kind: Kind,
+        at: Addr,
+    ) -> Result<Vec<(Addr, String)>> {
+        let mut found = Values::new(mem);
+        self.expand(mem, name, kind, at.get(), &mut found, 0)?;
+        let references = (found.slots.into_iter()).filter(|slot| slot.kind == Kind::Reference);
+        Ok(references.map(|s| (Addr::new(s.offset), s.name)).collect())
+    }
+
+    /// Returns the objects of the class `name` of `assembly` in the memory that `opts` asks for.
+    fn objects(
+        &self,
+        mem: &impl Memory,
+        map: &Map,
+        assembly: &str,
+        name: &str,
+        opts: &SearchOptions<'_>,
+    ) -> Result<Vec<Addr>> {
+        let Some((class, _, None)) = self.split(mem, assembly, name)? else {
+            return Err(match self.has(assembly) {
+                true => no_symbol(assembly, name),
+                false => Error::NoModule(assembly.to_owned()),
+            });
+        };
+        let Some(start) = on!(self, r => r.start_of(mem, class))? else {
+            let e = format!("the program has not used {name} yet");
+            return Err(Error::NoObject(e));
+        };
+        let mut found = Values::new(mem);
+        for field in self.instance_fields(mem, class)? {
+            if let Place::Object(offset) = field.place {
+                let offset = self.header(mem) + offset;
+                self.expand(mem, "", field.kind, offset, &mut found, 0)?;
+            }
+        }
+        let is_reference = |slot: &&Slot| slot.kind == Kind::Reference;
+        let references: Vec<u64> = (found.slots.iter().filter(is_reference))
+            .map(|slot| slot.offset)
+            .collect();
+        let elsewhere = self.regions_without_objects(mem, map)?;
+        let may_hold = |at: &Addr| {
+            let region = map.region_at(*at);
+            region.is_some_and(|r| !elsewhere.contains(&r.start))
+        };
+        let hits: Vec<Addr> = (refs(mem, start, 0, opts)?.into_iter())
+            .map(|(at, _)| at)
+            .filter(may_hold)
+            .collect();
+        let parts: Vec<&[Addr]> = hits.chunks(OBJECTS_PER_THREAD).collect();
+        // Many objects share a class, so the ones that were checked are kept.
+        let kept = on_all_cores(&parts, HashSet::new, |known, part| {
+            let mut kept = Vec::new();
+            for &at in *part {
+                let trust = present(on!(self, r => r.trust(mem, at)))?.unwrap_or(Trust::No);
+                if trust != Trust::No && self.refers_to_objects(mem, at, &references, known)? {
+                    kept.push((at, trust));
+                }
+            }
+            Ok(kept)
+        })?
+        .concat();
+        // What could be an object is one where others certainly are.
+        let region_of = |at: Addr| map.region_at(at).map(|r| r.start);
+        let sure = kept.iter().filter(|(_, trust)| *trust == Trust::Yes);
+        let mut sure: HashSet<_> = sure.map(|(at, _)| region_of(*at)).collect();
+        sure.extend(self.known_objects(mem)?.into_iter().map(region_of));
+        let kept = kept.into_iter().map(|(at, _)| at);
+        Ok(kept.filter(|at| sure.contains(&region_of(*at))).collect())
+    }
+
+    /// Returns the objects that static fields refer to.
+    fn known_objects(&self, mem: &impl Memory) -> Result<Vec<Addr>> {
+        let mut found = Vec::new();
+        for (at, ..) in self.roots(mem)? {
+            let object = present(mem.read_ptr(at))?.unwrap_or_default();
+            if self.class_of(mem, object)?.is_some() {
+                found.push(object);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Returns the starts of the regions where a pointer to a class belongs to no object.
+    ///
+    /// The runtime's own data about classes is full of them, as are stacks and code.
+    fn regions_without_objects(&self, mem: &impl Memory, map: &Map) -> Result<HashSet<Addr>> {
+        let region_of = |at: Addr| map.region_at(at).map(|r| r.start);
+        let is_other = |r: &&Region| r.executable || r.shared || r.name.starts_with('[');
+        let mut found: HashSet<Addr> = (map.regions().iter().filter(is_other))
+            .map(|r| r.start)
+            .collect();
+        for assembly in &self.assemblies {
+            found.extend(region_of(assembly.at));
+            for &class in self.classes_of(mem, assembly)?.values() {
+                let data = present(on!(self, r => r.data_of(mem, class)))?;
+                found.extend(data.into_iter().flatten().filter_map(region_of));
+            }
+        }
+        // Neighbouring regions can count as one, so one that is known to hold objects stays.
+        for object in self.known_objects(mem)? {
+            if let Some(region) = region_of(object) {
+                found.remove(&region);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Returns whether each reference in the object at `at` is null or leads to an object.
+    fn refers_to_objects(
+        &self,
+        mem: &impl Memory,
+        at: Addr,
+        references: &[u64],
+        known: &mut HashSet<Addr>,
+    ) -> Result<bool> {
+        for &offset in references {
+            let Some(to) = present(mem.read_ptr(at + offset))? else {
+                return Ok(false);
+            };
+            if to == Addr::default() {
+                continue;
+            }
+            let Some(start) = present(mem.read_ptr(to))? else {
+                return Ok(false);
+            };
+            if !known.contains(&start) {
+                if self.class_of(mem, to)?.is_none() {
+                    return Ok(false);
+                }
+                known.insert(start);
+            }
+        }
+        Ok(true)
     }
 
     /// Returns the name of `class`, where an array is named after its items.
@@ -179,6 +333,27 @@ impl Managed {
     }
 }
 
+/// Returns the objects of a class that a Mono or .NET program has in memory, by address.
+///
+/// Objects of classes that derive from it don't count.
+/// Those that the program no longer uses are listed until its garbage collector reuses their memory.
+///
+/// # Errors
+///
+/// Returns [`Error::NoModule`] or [`Error::NoSymbol`] unless `assembly` is loaded and has the class, [`Error::NoObject`] while the program has not used it, [`Error::Invalid`] when the program's runtime can't be read, [`Error::TooMany`], [`Error::Cancelled`], or a fatal error when the target is out of reach.
+pub fn objects(
+    mem: &impl Memory,
+    map: &Map,
+    assembly: &str,
+    class: &str,
+    opts: &SearchOptions<'_>,
+) -> Result<Vec<Addr>> {
+    match map.managed(mem)? {
+        Some(managed) => managed.objects(mem, map, assembly, class, opts),
+        None => Err(Error::NoModule(assembly.to_owned())),
+    }
+}
+
 /// The values of an object, as far as they are found.
 struct Values {
     slots: Vec<Slot>,
@@ -187,6 +362,13 @@ struct Values {
 }
 
 impl Values {
+    fn new(mem: &impl Memory) -> Self {
+        Values {
+            slots: Vec::new(),
+            pointer: mem.width().bytes() as u64,
+        }
+    }
+
     fn push(&mut self, name: &str, offset: u64, kind: Kind) {
         let size = match kind {
             Kind::Number(ty) => ty.size() as u64,

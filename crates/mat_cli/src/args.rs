@@ -81,6 +81,8 @@ pub(crate) enum Cmd {
     Symbols(SymbolsArgs),
     /// Lists the classes a Mono or .NET program has loaded, or only those whose name contains some text.
     Classes(ClassesArgs),
+    /// Lists the objects of one class in a Mono or .NET program.
+    Objects(ObjectsArgs),
     /// Lists processes, or only those a target name matches.
     Ps(PsArgs),
     /// Hex-dumps bytes at an address, or prints values with --type.
@@ -441,6 +443,33 @@ pub(crate) struct RefsArgs {
     pub max_offset: u64,
     #[command(flatten)]
     pub regions: RegionArgs,
+}
+
+/// Arguments of `mat objects`.
+#[derive(Args)]
+pub(crate) struct ObjectsArgs {
+    pub target: Target,
+    /// The class as `assembly!Class`.
+    #[arg(value_parser = class_name)]
+    pub class: ClassName,
+}
+
+/// A class of a Mono or .NET program.
+#[derive(Clone)]
+pub(crate) struct ClassName {
+    pub assembly: String,
+    pub name: String,
+}
+
+/// Parses `assembly!Class`, with quotes around names that have spaces.
+fn class_name(s: &str) -> anyhow::Result<ClassName> {
+    match s.parse()? {
+        Expr::Symbol { module, name } => Ok(ClassName {
+            assembly: module,
+            name,
+        }),
+        _ => bail!("expected a class such as Assembly-CSharp!Game.Player"),
+    }
 }
 
 /// Arguments of `mat ptrscan`.

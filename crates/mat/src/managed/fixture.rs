@@ -345,6 +345,16 @@ impl Program {
         self.starts[PLAYER]
     }
 
+    /// Adds an object of the class `Entity`.
+    pub(crate) fn add_entity(&mut self) -> u64 {
+        self.entity(ENTITY, "One more", 1)
+    }
+
+    /// Returns what each object of the class `Entity` starts with.
+    pub(crate) fn entity_start(&self) -> u64 {
+        self.starts[ENTITY]
+    }
+
     pub(crate) fn health(&self, entity: u64) -> u64 {
         entity + self.offset(ENTITY, "health")
     }
@@ -356,7 +366,11 @@ impl Program {
     /// Adds an object of `class` with `len` bytes after its header.
     fn object(&mut self, class: usize, len: u64) -> u64 {
         let at = self.next_object;
-        self.next_object += (self.header() + len).next_multiple_of(16);
+        // .NET keeps a lock before each object and leaves no gaps.
+        self.next_object += match self.version.is_net() {
+            true => (2 * self.p + len).next_multiple_of(self.p),
+            false => (self.header() + len).next_multiple_of(16),
+        };
         self.ptr(at, self.starts[class]);
         at
     }
@@ -686,9 +700,9 @@ impl Program {
     fn net(&mut self) {
         let p = self.p;
         let is_new = self.version == Version::Net11;
-        let (domain, object, text) = (self.alloc(p), self.alloc(p), self.alloc(p));
-        let globals = self.alloc(4 * p);
-        for (i, global) in (1..).zip([domain, object, text]) {
+        let [domain, object, text, gap] = [(); 4].map(|()| self.alloc(p));
+        let globals = self.alloc(5 * p);
+        for (i, global) in (1..).zip([domain, object, text, gap]) {
             self.ptr(globals + i * p, global);
         }
         let json = self.description();
@@ -697,7 +711,7 @@ impl Program {
         self.int(descriptor + 12, json.len() as u32);
         let json = self.text(&json);
         self.ptr(descriptor + 16, json);
-        self.int(descriptor + 16 + p, 4);
+        self.int(descriptor + 16 + p, 5);
         self.ptr(descriptor + 24 + p, globals);
         self.export(&[
             ("other", MODULE + 0x1000),
@@ -714,6 +728,8 @@ impl Program {
         self.starts.clone_from(&self.classes);
         self.ptr(object, self.classes[0]);
         self.ptr(text, self.classes[STRING]);
+        let gap_class = self.alloc(12 * p);
+        self.ptr(gap, gap_class);
         let mut modules = Vec::new();
         for (i, name, classes) in [(0, "corlib", 0..OWN), (2, "Assembly-Game", OWN..NUMBERS)] {
             let (assembly, module) = (self.alloc(4 * p), self.alloc(24 * p));
@@ -872,7 +888,7 @@ impl Program {
             "EEClass":{{"MethodTable":{},"InternalCorElementType":{element}{shared}}},
             "String":{{"m_StringLength":{p},"m_FirstChar":{}}},
             "Module":{{"Assembly":{},"Base":{},"TypeRefToMethodTableMap":{},"TypeDefToMethodTableMap":{}}}{more}}},
-            "globals":{{"AppDomain":[[1],"pointer"],"ObjectMethodTable":[[2],"pointer"],"StringMethodTable":[[3],"pointer"]}}}}"#,
+            "globals":{{"AppDomain":[[1],"pointer"],"ObjectMethodTable":[[2],"pointer"],"StringMethodTable":[[3],"pointer"],"FreeObjectMethodTable":[[4],"pointer"]}}}}"#,
             at + p,
             at + 3 * p,
             2 * p,

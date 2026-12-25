@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 pub(crate) use object::Target;
+pub use object::objects;
 
 use crate::symbols::each_export;
 use crate::types::present;
@@ -220,9 +221,11 @@ impl Managed {
         mem: &impl Memory,
         assembly: &str,
     ) -> Result<Option<Vec<(String, Field)>>> {
-        let Some(assembly) = self.assembly(assembly) else {
-            return Ok(None);
-        };
+        let assembly = self.assembly(assembly);
+        assembly.map(|a| self.statics_of(mem, a)).transpose()
+    }
+
+    fn statics_of(&self, mem: &impl Memory, assembly: &Assembly) -> Result<Vec<(String, Field)>> {
         let mut found = Vec::new();
         for (name, &class) in self.classes_of(mem, assembly)? {
             let mut next = Some(class);
@@ -243,7 +246,27 @@ impl Managed {
                 }
             }
         }
-        Ok(Some(found))
+        Ok(found)
+    }
+
+    /// Returns the address, assembly and name of every static field that holds a reference, by address.
+    pub(crate) fn roots(&self, mem: &impl Memory) -> Result<Vec<(Addr, &str, String)>> {
+        let mut found = Vec::new();
+        for assembly in &self.assemblies {
+            for (name, field) in self.statics_of(mem, assembly)? {
+                let Place::Static(Some(at)) = field.place else {
+                    continue;
+                };
+                let inside = self.references(mem, &name, field.kind, at)?;
+                found.extend(
+                    inside
+                        .into_iter()
+                        .map(|(at, n)| (at, assembly.name.as_str(), n)),
+                );
+            }
+        }
+        found.sort_unstable();
+        Ok(found)
     }
 
     /// Follows `path`, a class and maybe fields, to an address, and adds each pointer it reads to `reads`.
@@ -464,7 +487,7 @@ pub fn classes(mem: &impl Memory, map: &Map) -> Result<Vec<Class>> {
 mod tests {
     use super::fixture::{HEAP, Program, Version, program, programs};
     use super::*;
-    use crate::{Expr, inspect, symbols};
+    use crate::{ChainSearch, Expr, SearchOptions, inspect, symbols, verify_chains};
 
     fn resolve(p: &Program, address: &str) -> Result<crate::Resolved> {
         address.parse::<Expr>()?.resolve(&p.mem, &p.mem.map()?)
@@ -736,6 +759,92 @@ mod tests {
     }
 
     #[test]
+    fn the_objects_of_a_class_are_found_and_nothing_else() {
+        for mut p in programs() {
+            let mut expected = vec![p.bob, p.add_entity(), p.add_entity()];
+            let start = p.entity_start();
+            // The runtime's data holds the same pointer, and so may an object with other things behind it.
+            p.ptr(0x2000_f000, start);
+            let fake = HEAP + 0xf00;
+            p.ptr(fake, start);
+            p.ptr(fake + p.p * 2, 3);
+            p.ptr(fake + p.p, 3);
+            // Stacks and code lie in regions of their own.
+            let start = &start.to_le_bytes()[..p.p as usize];
+            p.mem = std::mem::replace(&mut p.mem, crate::fixture::Fixture::new()).region(
+                0x6000_0000,
+                start,
+                "rwx",
+                crate::Backing::Private,
+            );
+            let map = p.mem.map().unwrap();
+            let opts = SearchOptions::default();
+            let find = |assembly, class| objects(&p.mem, &map, assembly, class, &opts);
+            let found = find("Assembly-Game", "Game.Entity").unwrap();
+            expected.sort_unstable();
+            let expected: Vec<Addr> = expected.into_iter().map(Addr::new).collect();
+            assert_eq!(found, expected, "{}", label(&p));
+            // Those of classes that derive from it have their own.
+            let found = find("assembly-game.dll", "Game.Player").unwrap();
+            assert_eq!(found, [Addr::new(p.alice)], "{}", label(&p));
+            assert!(matches!(
+                find("other", "Game.Player"),
+                Err(Error::NoModule(_))
+            ));
+            for missing in ["Game.Nothing", "Game.World.player"] {
+                let error = find("Assembly-Game", missing).unwrap_err();
+                assert!(
+                    matches!(error, Error::NoSymbol { .. }),
+                    "{missing}: {error}"
+                );
+            }
+        }
+        // Without a runtime there are no assemblies.
+        let native = crate::fixture::Fixture::new().data(0x1000, &[1]);
+        let map = native.map().unwrap();
+        let error = objects(&native, &map, "app", "Player", &SearchOptions::default());
+        assert!(matches!(error, Err(Error::NoModule(_))));
+        assert!(classes(&native, &map).unwrap().is_empty());
+    }
+
+    #[test]
+    fn chains_start_at_static_fields_by_name() {
+        for p in programs() {
+            let target = Addr::new(p.health(p.bob));
+            let mut search = ChainSearch::new(target);
+            (search.max_offset, search.depth) = (0x80, 2);
+            let found = search.run(&p.mem).unwrap();
+            let next = p.field(p.alice, "next") - p.alice;
+            let health = p.health(p.bob) - p.bob;
+            let expected = format!("[[Assembly-Game!Game.World.player]+{next:#x}]+{health:#x}");
+            let texts: Vec<String> = found.iter().map(Expr::to_string).collect();
+            assert!(texts.contains(&expected), "{}: {texts:?}", label(&p));
+            // Only the last pass may leave out memory, and a chain found on the way is the same.
+            search.depth = 3;
+            assert!(
+                search
+                    .run(&p.mem)
+                    .unwrap()
+                    .iter()
+                    .any(|c| c.to_string() == expected)
+            );
+            // They hold in another run, and one whose names lead nowhere there is dropped.
+            let other = program(p.version, p.mem.width());
+            let kept = search.also(&other.mem, target).run(&p.mem).unwrap();
+            assert!(kept.iter().any(|c| c.to_string() == expected));
+            let gone = [
+                "Assembly-Game!Game.World.nobody.next",
+                "Assembly-Game!Game.Gone.player",
+                "Gone!Game.World.player",
+                &expected,
+            ];
+            let gone = gone.map(|c| c.parse::<Expr>().unwrap());
+            let kept = verify_chains(&p.mem, &gone, target).unwrap();
+            assert_eq!(kept, gone[3..], "{}", label(&p));
+        }
+    }
+
+    #[test]
     fn a_runtime_that_cannot_be_read_is_an_error_only_for_managed_names() {
         let mut p = program(Version::Net11, Width::W64);
         // A contract of another version may follow other rules.
@@ -770,6 +879,11 @@ mod tests {
                 let _ = symbols(&p.mem, &map, "Assembly-Game");
                 let _ = resolve(&p, "Assembly-Game!Game.World.player.next.pos.x");
                 let _ = inspect(&p.mem, &map, &[Addr::new(p.alice)], 0x100);
+                // This starts threads, so it runs for fewer of them.
+                if i % 5 == 0 {
+                    let opts = SearchOptions::default();
+                    let _ = objects(&p.mem, &map, "Assembly-Game", "Game.Entity", &opts);
+                }
                 p.mem.put(at, &was);
             }
         };

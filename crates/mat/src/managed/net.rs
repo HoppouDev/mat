@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use super::descriptor::Descriptor;
 use super::metadata::{Metadata, StructType};
-use super::object::Items;
+use super::object::{Items, Trust};
 use super::{DEPTH_MAX, Field, Kind, Place, source_name};
 use crate::image::{part, u32_at};
 use crate::{Addr, Memory, Result};
@@ -107,6 +107,8 @@ pub(super) struct Net {
     modules: HashMap<Addr, Metadata>,
     /// The class of strings.
     string: Addr,
+    /// The class of what the garbage collector fills gaps with.
+    gap: Addr,
 }
 
 impl Net {
@@ -118,10 +120,11 @@ impl Net {
         let Some(layout) = Layout::of(&d, mem.width().bytes() as u64) else {
             return Ok(None);
         };
-        let (Some(domain), Some(object), Some(string)) = (
+        let (Some(domain), Some(object), Some(string), Some(gap)) = (
             d.global("AppDomain"),
             d.global("ObjectMethodTable"),
             d.global("StringMethodTable"),
+            d.global("FreeObjectMethodTable"),
         ) else {
             return Ok(None);
         };
@@ -129,6 +132,7 @@ impl Net {
             layout,
             modules: HashMap::new(),
             string: mem.read_ptr(string)?,
+            gap: mem.read_ptr(gap)?,
         };
         for module in net.loaded(mem, &d, mem.read_ptr(domain)?)? {
             let base = mem.read_ptr(module + net.layout.module_image)?;
@@ -318,6 +322,41 @@ impl Net {
         Ok(match is_array {
             true => Some(mem.read_ptr(class + self.layout.arguments)?),
             false => None,
+        })
+    }
+
+    /// Returns where the runtime keeps its data about `class`.
+    pub(super) fn data_of(&self, mem: &impl Memory, class: Addr) -> Result<[Addr; 2]> {
+        Ok([class, self.shared(mem, class)?.1])
+    }
+
+    /// Returns whether an object is at `at`, which starts like one.
+    pub(super) fn trust(&self, mem: &impl Memory, at: Addr) -> Result<Trust> {
+        let p = self.layout.p;
+        // The lock before it takes four bytes, and the four before that are unused in 64-bit programs.
+        if p == 8 && mem.read::<u32>(at.get().wrapping_sub(p))? != 0 {
+            return Ok(Trust::No);
+        }
+        let class = Addr::new(mem.read_ptr(at)?.get() & !7);
+        let mut size = self.size(mem, class)? + p;
+        let flags = mem.read::<u32>(class + self.layout.items)?;
+        if flags & HAS_ITEMS != 0 {
+            size += u64::from(mem.read::<u32>(at + p)?) * u64::from(flags & ITEM_SIZE);
+        }
+        // Objects follow each other without gaps, except where new ones will go, which is zeros.
+        let next = at + size.next_multiple_of(p);
+        let Some(start) = super::present(mem.read_ptr(next))? else {
+            return Ok(Trust::Maybe);
+        };
+        if start == Addr::default() {
+            return Ok(Trust::Maybe);
+        }
+        if start.get() & !7 == self.gap.get() {
+            return Ok(Trust::Yes);
+        }
+        Ok(match super::present(self.class_of(mem, next))?.flatten() {
+            Some(_) => Trust::Yes,
+            None => Trust::No,
         })
     }
 

@@ -65,7 +65,7 @@ pub use dump::Dump;
 pub use error::{Error, ParseError, Result};
 pub use expr::{Expr, Resolved, parse_number};
 pub use fields::Fields;
-pub use managed::{Class, classes};
+pub use managed::{Class, classes, objects};
 pub use map::{Backing, Map, Module, Region, Scope};
 pub use memory::{Holes, Memory, ReadAt};
 pub use patch::Patch;

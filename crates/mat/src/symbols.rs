@@ -112,7 +112,7 @@ pub(crate) fn find_symbol(
     Err(no_symbol(&module, name))
 }
 
-fn no_symbol(module: &str, name: &str) -> Error {
+pub(crate) fn no_symbol(module: &str, name: &str) -> Error {
     Error::NoSymbol {
         module: module.to_owned(),
         name: name.to_owned(),

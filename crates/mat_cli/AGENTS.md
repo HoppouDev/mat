@@ -21,6 +21,7 @@ Wherever an address is taken, it is an address expression such as `0x7f00`, `mod
 | `mat modules <target>` | List loaded modules with base address and size |
 | `mat symbols <target> <module>` | List the functions and variables a module exports, or an assembly's static fields, by address |
 | `mat classes <target> [name]` | List the classes a Mono or .NET program has loaded as `assembly!name` with the size of an object, or only those whose name contains `name` in any case |
+| `mat objects <target> <assembly!Class>` | List the objects of exactly this class in writable memory |
 | `mat ps [name]` | List processes (pid, name, command line), or only those `name` matches as a `<target>` would |
 | `mat read <target> <addr>` | Hex-dump `-n` bytes (default 64) with `??` for unreadable ones, or print `-n` values of `--type` |
 | `mat inspect <target> <addr>...` | Guess what each pointer-sized slot of `-n` bytes (default `0x100`) holds: a pointer (`-> module+offset`), a C++ object with its class, floats, integers or text, or for an object of a Mono or .NET program each field by its name, where several addresses are shown side by side and `*` marks slots that differ |
@@ -37,7 +38,7 @@ Wherever an address is taken, it is an address expression such as `0x7f00`, `mod
 | `mat makesig <target> <addr>` | Print verified signatures, as ready `mat sig` commands, for a code address or for a static through the code in its module (`--module` for another) that names it |
 | `mat watch <target> <addr>...` | Print `-n` values of `--type` (default one `f32`) at each address every `--interval-ms` (default 100) whenever any change, re-resolving pointers each time and reloading modules every 2 seconds and when one is missing, with one JSON line per change under `--json` |
 | `mat refs <target> <addr>` | List pointers into `[addr - max-offset, addr]` (`--max-offset`, default `0x1000`), where ones inside a module print as `module+offset` and sort first |
-| `mat ptrscan <target> <addr>` | Find pointer chains from static addresses to `addr` (`--depth`, default 4, and `--max-offset`, default `0x1000`) and save them to `-o` (default `paths.txt`), or with `--verify` keep only saved chains that still lead to `addr`, such as after a restart, while `--also <target> <addr>` keeps only chains that hold in another run too |
+| `mat ptrscan <target> <addr>` | Find pointer chains from statics in modules and static fields of Mono and .NET programs to `addr` (`--depth`, default 4, and `--max-offset`, default `0x1000`) and save them to `-o` (default `paths.txt`), or with `--verify` keep only saved chains that still lead to `addr`, such as after a restart, while `--also <target> <addr>` keeps only chains that hold in another run too |
 | `mat resolve <target> <addr>` | Print each pointer an expression follows, then `-n` values of `--type` at the result |
 | `mat completions <shell>` | Print a shell completion script |
 
@@ -47,7 +48,7 @@ Results are printed through `output.rs`, which escapes control characters, becau
 Scans cover writable memory by default, `--all-regions` adds read-only memory and `--module <name>` limits a scan to one module.
 `--align 1` finds values that are not aligned to their size, and `--tolerance` turns `eq` on floats into a range.
 `--tolerance` and `--ignore-case` only go with `eq`, and `--first` only with conditions that compare with an earlier value.
-`scan`, `filter`, `dump`, `find`, `refs` and `ptrscan` log their progress to stderr each second when they run longer than that.
+`scan`, `filter`, `dump`, `find`, `refs`, `objects` and `ptrscan` log their progress to stderr each second when they run longer than that.
 A `find` or `refs` with more than 10 000 000 hits fails, while a scan has no limit.
 
 ## Session file

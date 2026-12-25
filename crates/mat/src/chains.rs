@@ -15,7 +15,7 @@ const CHAINS_AT_ONCE: usize = 1 << 16;
 /// Chains one thread checks before it takes more.
 const CHAINS_PER_THREAD: usize = 256;
 
-/// A search for the pointer chains that lead from a module to an address.
+/// A search for the pointer chains that lead from a module or a static field to an address.
 ///
 /// Chains that also hold in another run of the program rarely lead to the target by chance.
 ///
@@ -98,11 +98,11 @@ impl<'a> ChainSearch<'a> {
         self
     }
 
-    /// Returns the chains from module-relative statics in `mem` to the target, shortest first.
+    /// Returns the chains from statics in modules, and from static fields of Mono and .NET programs, in `mem` to the target, shortest first.
     ///
     /// Each level is one pass over memory that keeps only pointers landing near the frontier.
     /// Memory use therefore follows the search, not the number of pointers in the target.
-    /// Among equally long chains, each static's nearest one comes first, then the others.
+    /// Among equally long chains, those from static fields come before those from modules, and each static's nearest one before its others.
     /// A cancelled search returns the chains found so far.
     ///
     /// # Errors
@@ -118,15 +118,12 @@ impl<'a> ChainSearch<'a> {
 
     fn run_into(&self, mem: &impl Memory, chains: &mut Vec<Expr>) -> Result<()> {
         let map = mem.map()?;
+        let roots = Roots::of(mem, &map)?;
         let with_map = (self.also.iter()).map(|other| Ok((other, Map::of(&other.mem)?)));
         let others: Vec<(&Also<'_>, Map)> = with_map.collect::<Result<_>>()?;
         let regions = map.in_scope(&self.scope)?;
         // The last level can only end in a static, so the heap is not read for it.
-        let holds_statics = |r: &&Region| {
-            let mut mods = map.modules().iter();
-            mods.any(|md| r.start < md.end && md.base < r.end)
-        };
-        let images: Vec<Region> = regions.iter().filter(holds_statics).cloned().collect();
+        let images = roots.regions(&regions);
         // Null pointers lead nowhere, so memory of zeros needs no read.
         let size = mem.width().bytes();
         let everywhere = plan(mem, &regions, size, false)?;
@@ -150,15 +147,17 @@ impl<'a> ChainSearch<'a> {
             let is_last = level == self.depth;
             let search = Level {
                 keys: &keys,
-                statics: is_last.then_some(&map),
+                statics: is_last.then_some(&roots),
                 found: &found,
                 level,
             };
             let work = if is_last { &images } else { &everywhere };
             let hits = self.pointers_to(mem, &search, work)?;
-            let (statics, heap): (Vec<usize>, Vec<usize>) =
-                (graph.add_level(hits)).partition(|&n| map.locate(graph.nodes[n].addr).is_some());
-            self.add_chains(chains_from(&graph, &statics, &map), &others, chains)?;
+            let (mut statics, heap): (Vec<usize>, Vec<usize>) =
+                (graph.add_level(hits)).partition(|&n| roots.contains(graph.nodes[n].addr));
+            // A name from the source says more than an offset, and holds for longer.
+            statics.sort_by_key(|&n| roots.field(graph.nodes[n].addr).is_none());
+            self.add_chains(chains_from(&graph, &statics, &roots), &others, chains)?;
             if chains.len() >= self.limit {
                 break;
             }
@@ -194,7 +193,7 @@ impl<'a> ChainSearch<'a> {
                 let lo = keys.partition_point(|&(a, _)| a < to);
                 let hi = keys.partition_point(|&(a, _)| a <= reach);
                 let at = at + (i * size) as u64;
-                if lo == hi || search.statics.is_some_and(|map| map.locate(at).is_none()) {
+                if lo == hi || search.statics.is_some_and(|roots| !roots.contains(at)) {
                     continue;
                 }
                 // Past the limit the search fails anyway, so nothing more is kept.
@@ -241,7 +240,7 @@ impl<'a> ChainSearch<'a> {
 
 /// Returns the `chains` that lead to `target` in `mem` now, in their order.
 ///
-/// A chain with a missing module or an unreadable pointer leads nowhere.
+/// A chain with a missing module or name or an unreadable pointer leads nowhere.
 ///
 /// # Errors
 ///
@@ -266,6 +265,8 @@ fn leading_to(mem: &impl Memory, map: &Map, chains: &[Expr], target: Addr) -> Re
                         Error::Unreadable { .. }
                         | Error::Overflow(_)
                         | Error::NoModule(_)
+                        | Error::NoSymbol { .. }
+                        | Error::NoObject(_)
                         | Error::AmbiguousModule { .. },
                     ) => {}
                     Err(e) => return Err(e),
@@ -277,12 +278,85 @@ fn leading_to(mem: &impl Memory, map: &Map, chains: &[Expr], target: Addr) -> Re
     Ok(kept.concat())
 }
 
+/// Where a chain can start, because it has a name that survives a restart.
+struct Roots<'m> {
+    map: &'m Map,
+    /// The static fields of a Mono or .NET program that hold references, by address.
+    fields: Vec<(Addr, Expr)>,
+}
+
+impl<'m> Roots<'m> {
+    fn of(mem: &impl Memory, map: &'m Map) -> Result<Self> {
+        let managed = match map.managed(mem) {
+            Err(Error::Invalid(e)) => {
+                tracing::warn!("no chains from static fields: {e}");
+                None
+            }
+            managed => managed?,
+        };
+        let found = managed.as_ref().map(|m| m.roots(mem)).transpose()?;
+        let start = |(at, assembly, name): (Addr, &str, String)| {
+            let module = assembly.to_owned();
+            (at, Expr::Symbol { module, name })
+        };
+        let fields = found.into_iter().flatten().map(start).collect();
+        Ok(Roots { map, fields })
+    }
+
+    fn contains(&self, at: Addr) -> bool {
+        self.map.locate(at).is_some() || self.field(at).is_some()
+    }
+
+    /// Returns the name of the static field at `at`.
+    fn field(&self, at: Addr) -> Option<&Expr> {
+        let i = self.fields.binary_search_by_key(&at, |(at, _)| *at).ok()?;
+        Some(&self.fields[i].1)
+    }
+
+    /// Returns the expression that leads to the static at `at`.
+    fn name(&self, at: Addr) -> Option<Expr> {
+        if let Some(field) = self.field(at) {
+            return Some(field.clone());
+        }
+        let (md, off) = self.map.locate(at)?;
+        let module = Expr::Module(md.name().into_owned());
+        Some(Expr::Add(Box::new(module), Box::new(Expr::Num(off))))
+    }
+
+    /// Returns those of `regions` that hold statics, cut to their pages for static fields.
+    fn regions(&self, regions: &[Region]) -> Vec<Region> {
+        let in_module = |r: &Region| {
+            let mut mods = self.map.modules().iter();
+            mods.any(|md| r.start < md.end && md.base < r.end)
+        };
+        let mut found = Vec::new();
+        for r in regions {
+            if in_module(r) {
+                found.push(r.clone());
+                continue;
+            }
+            let first = self.fields.partition_point(|(at, _)| *at < r.start);
+            let fields = self.fields[first..]
+                .iter()
+                .take_while(|(at, _)| *at < r.end);
+            let mut pages: Vec<Addr> = fields.map(|(at, _)| at.page().max(r.start)).collect();
+            pages.dedup();
+            found.extend(pages.into_iter().map(|start| Region {
+                start,
+                end: (start.page() + PAGE).min(r.end),
+                ..r.clone()
+            }));
+        }
+        found
+    }
+}
+
 /// What one pass over memory looks for.
 struct Level<'a> {
     /// The frontier's (address, node) pairs, sorted.
     keys: &'a [(Addr, usize)],
-    /// The modules a pointer must be stored in, when only statics count.
-    statics: Option<&'a Map>,
+    /// Where a pointer must be stored, when only statics count.
+    statics: Option<&'a Roots<'a>>,
     /// Pointers kept so far by the whole search.
     found: &'a AtomicUsize,
     /// How many pointers the paths of this level follow.
@@ -397,14 +471,12 @@ impl Iterator for Paths<'_> {
 fn chains_from<'g>(
     graph: &'g Graph,
     statics: &'g [usize],
-    map: &'g Map,
+    roots: &'g Roots<'_>,
 ) -> impl Iterator<Item = Expr> + 'g {
     let nearest = (statics.iter()).flat_map(|&n| graph.paths(n).take(1).map(move |o| (n, o)));
     let others = (statics.iter()).flat_map(|&n| graph.paths(n).skip(1).map(move |o| (n, o)));
     nearest.chain(others).filter_map(|(n, offsets)| {
-        let (md, off) = map.locate(graph.nodes[n].addr)?;
-        let module = Expr::Module(md.name().into_owned());
-        let start = Expr::Add(Box::new(module), Box::new(Expr::Num(off)));
+        let start = roots.name(graph.nodes[n].addr)?;
         Some(Expr::chain(start, &offsets))
     })
 }

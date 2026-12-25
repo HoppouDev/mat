@@ -16,8 +16,9 @@ use serde_json::{Value as Json, json};
 
 use crate::args::{
     ClassesArgs, Cli, CompletionsArgs, DisasmArgs, DumpArgs, FilterCmd, FindArgs, InspectArgs,
-    MakesigArgs, OffsetArgs, PsArgs, PtrscanArgs, ReadArgs, RefsArgs, ResolveArgs, ScanCmd,
-    SessionArgs, SigArgs, SymbolsArgs, Target, TargetArgs, WatchArgs, WriteArgs, shell_word,
+    MakesigArgs, ObjectsArgs, OffsetArgs, PsArgs, PtrscanArgs, ReadArgs, RefsArgs, ResolveArgs,
+    ScanCmd, SessionArgs, SigArgs, SymbolsArgs, Target, TargetArgs, WatchArgs, WriteArgs,
+    shell_word,
 };
 use crate::files::{Readers, is_device, open_private, replace};
 use crate::output::{SHOW, hex_bytes, hexdump, joined, outln, print_json, report, with_progress};
@@ -600,6 +601,28 @@ pub(crate) fn refs(ctx: &Ctx, a: &RefsArgs) -> anyhow::Result<()> {
     }
     let statics = hits.iter().filter(|(label, ..)| label.is_some()).count();
     tracing::info!("{} pointers ({statics} static)", hits.len());
+    Ok(())
+}
+
+/// Lists the objects of a class.
+pub(crate) fn objects(ctx: &Ctx, a: &ObjectsArgs) -> anyhow::Result<()> {
+    let target = ctx.open(&a.target)?;
+    let map = target.map()?;
+    let found = with_progress(|progress| {
+        let opts = SearchOptions {
+            progress: Some(progress),
+            ..Default::default()
+        };
+        mat::objects(&target, &map, &a.class.assembly, &a.class.name, &opts)
+    })?;
+    if ctx.json() {
+        print_json(&json!(found));
+        return Ok(());
+    }
+    for at in &found {
+        outln!("{at:#014x}");
+    }
+    tracing::info!("{} objects", found.len());
     Ok(())
 }
 

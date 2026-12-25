@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use super::accessor::{Argument, Function};
-use super::object::Items;
+use super::object::{Items, Trust};
 use super::{DEPTH_MAX, Field, Kind, NAME_MAX, Place, source_name};
 use crate::image::{part, u16_at, u32_at};
 use crate::{Addr, Memory, Module, Result, Width};
@@ -277,6 +277,19 @@ impl Mono {
 
     pub(super) fn size(&self, mem: &impl Memory, class: Addr) -> Result<u64> {
         Ok(mem.read::<u32>(class + 3 * self.p + 4)?.into())
+    }
+
+    /// Returns where the runtime keeps its data about `class`.
+    pub(super) fn data_of(&self, mem: &impl Memory, class: Addr) -> Result<[Addr; 2]> {
+        Ok([class, self.start_of(mem, class)?.unwrap_or(class)])
+    }
+
+    /// Returns whether an object is at `at`, which starts like one.
+    ///
+    /// Mono keeps objects apart from everything else, so where it is says enough.
+    #[expect(clippy::unnecessary_wraps, reason = "the other runtime can fail here")]
+    pub(super) fn trust(&self, _: &impl Memory, _: Addr) -> Result<Trust> {
+        Ok(Trust::Yes)
     }
 
     /// Returns whether the objects of `class` are strings.

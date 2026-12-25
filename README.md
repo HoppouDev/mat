@@ -111,6 +111,8 @@ mat classes app Player                                       # loaded classes wh
 mat symbols app Assembly-CSharp                              # the static fields of an assembly
 mat watch app 'Assembly-CSharp!World.player.health' -t i32
 mat inspect app '[Assembly-CSharp!World.player]'             # the object's fields by name
+mat objects app 'Assembly-CSharp!Game.Player'                # every object of a class
+mat ptrscan app 0x7f12345678                                 # may print [Assembly-CSharp!World.player]+0x20
 ```
 
 ```text
@@ -126,6 +128,11 @@ mat inspect app '[Assembly-CSharp!World.player]'             # the object's fiel
 - `assembly!Class` alone is what every object of the class starts with.
 - Namespaces are part of the name, as in `Game.World`, nested classes are written `Outer+Inner`, and `.dll` is optional.
 - A module's own symbol wins if both have the name.
+
+.NET and most versions of Mono move objects when they collect garbage, so an address can be out of date a moment later, while names are followed anew each time.
+Unity does not move them.
+A collection during `ptrscan` can hide a chain, and running it again helps.
+`objects` lists only objects of exactly that class, and also those that wait to be collected.
 
 Mat supports every Mono from Unity 5 on, and Wine's and the desktop one except on 32-bit Linux.
 It does not support Unity's IL2CPP, .NET Framework, .NET 8 and earlier, native AOT, and single files built with .NET 9.
@@ -168,6 +175,7 @@ Every printed signature was checked to match once and lead back to the address.
 | `mat modules <target>` | Loaded modules with base and size |
 | `mat symbols <target> <module>` | Functions and variables the module exports, or the static fields of a Mono or .NET assembly |
 | `mat classes <target> [name]` | Classes that a Mono or .NET program has loaded, or only those whose name contains `name` |
+| `mat objects <target> <assembly!Class>` | Objects of a class in such a program |
 | `mat ps [name]` | Processes with their command lines, or only those `name` matches |
 | `mat read <target> <addr>` | Hex dump (`??` where unreadable), or values with `-t` |
 | `mat inspect <target> <addr>...` | Each pointer-sized slot as its likely pointer, C++ object, floats, integers or text, or an object's fields by name (see [Unity, Mono and .NET](#unity-mono-and-net)), with several addresses side by side and `*` where they differ |
@@ -251,7 +259,7 @@ Use integers for `bool` and enums, since they aren't valid for every byte patter
 | Find patterns, struct fields or pointers once | `find`, `find_fields`, `refs` |
 | Find pointer chains | `ChainSearch` |
 | Name the class of a C++ object | `class_name` |
-| List the classes of a Mono or .NET program | `classes` |
+| List the classes of a Mono or .NET program, or the objects of one | `classes`, `objects` |
 | Make a signature for code | `signatures` |
 | Change code and change it back | `Patch` |
 
@@ -299,7 +307,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## MCP server
 
-`mat-mcp` lets an MCP client, such as an AI agent, use mat's reads, scans, pointer scans, disassembly and signatures: `list_processes`, `list_modules`, `list_symbols`, `list_regions`, `read_memory`, `read_values`, `resolve`, `inspect`, `scan_start`, `scan_filter`, `scan_undo`, `scan_results`, `find`, `find_refs`, `pointer_scan`, `pointer_verify`, `disassemble`, `find_code_refs` and `make_signature`.
+`mat-mcp` lets an MCP client, such as an AI agent, use mat's reads, scans, pointer scans, disassembly and signatures: `list_processes`, `list_modules`, `list_symbols`, `list_classes`, `list_regions`, `read_memory`, `read_values`, `resolve`, `inspect`, `scan_start`, `scan_filter`, `scan_undo`, `scan_results`, `find`, `find_refs`, `find_objects`, `pointer_scan`, `pointer_verify`, `disassemble`, `find_code_refs` and `make_signature`.
 It never writes to the target.
 
 ```bash

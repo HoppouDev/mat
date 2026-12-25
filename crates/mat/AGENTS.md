@@ -82,12 +82,12 @@ A call that fails or is cancelled changes nothing.
 ## Pointer chains
 
 `ChainSearch` searches backwards from the target with one pass over memory per level, keeping only the pointers whose value is at most `max_offset` below a frontier address, so memory use follows the search rather than the number of pointers in the target.
-A pointer stored inside a module image is a static root and ends a path.
+A pointer stored inside a module image, or in a static field of a Mono or .NET program, is a static root and ends a path.
 A location already reached by a shorter path is not expanded again, which keeps the search from exploding, but every equally short path is kept.
-The last level reads only module images, since nothing stored elsewhere can start a chain.
+The last level reads only module images and the pages of static fields, since nothing stored elsewhere can start a chain.
 Null pointers lead nowhere, and the pages to read are chosen once at the start.
 `max_pointers` (10 000 000 by default) caps the pointers held in memory, and a search past it fails with `Error::TooManyPointers`, which names the level.
-Results are `Expr` chains, shortest first, and among equally long ones each static's nearest chain comes before the others.
+Results are `Expr` chains, shortest first, and among equally long ones those from static fields come first, and each static's nearest chain comes before its others.
 `also` names other runs, live or dumped, and only chains that lead to the target there too are kept and counted.
 `verify_chains` keeps the chains that still lead to an address, such as after a restart.
 
@@ -130,6 +130,9 @@ Mono needs the `disasm` feature.
 A description whose contracts have another version than 1 is refused, because its rules may differ.
 
 `object.rs` lists what an object holds, with structs flattened to names such as `pos.x`.
+`objects` searches for the pointer that each object of a class starts with, which also lies in the runtime's data about the class, in code and on stacks.
+It leaves out the regions that hold those, unless a static field leads to an object there, and keeps only what refers to nothing but objects.
+In .NET, where objects follow each other without gaps, the next one must fit too.
 
 Everything read from the target can be damaged or change meanwhile: bound each list, length and depth, and check that parts point back at each other.
 `Error::NoObject` means that a name is right but leads nowhere yet, such as past a null reference.
