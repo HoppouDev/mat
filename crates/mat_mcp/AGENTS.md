@@ -28,6 +28,12 @@ A panic in a call answers it with `-32603` and ends the process, even while the 
 `notifications/cancelled` cancels the running call's `Progress` or drops a call that still waits, and neither gets a reply.
 When a call carries `_meta.progressToken`, the server sends `notifications/progress` at most every 500 ms, only when the count grew.
 
+## Arguments
+
+A handler reads each argument with a helper such as `optional_number`, which fails the call when the argument has the wrong type or an unknown value.
+An ignored option would give the client the answer to another question.
+Numbers may also come as decimal or `0x` strings.
+
 ## Limits
 
 - The user names the processes a client may read with `--allow <pid or name>` when the server starts, or passes `--allow-any`.

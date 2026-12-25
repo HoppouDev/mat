@@ -310,8 +310,8 @@ impl Tools {
         let p = open(&self.allow, args)?;
         let ty = value_type(args)?;
         let opts = ScanOptions {
-            scope: scope_of(args),
-            align: args["align"].as_u64().map(|a| a as usize),
+            scope: scope_of(args)?,
+            align: optional_number(args, "align")?,
             progress: Some(Arc::clone(progress)),
             ..Default::default()
         };
@@ -333,7 +333,7 @@ impl Tools {
             depth: number(args, "depth", defaults.depth)?,
             max_offset: number(args, "max_offset", defaults.max_offset)?,
             limit: number(args, "max_chains", defaults.limit)?,
-            scope: scope_of(args),
+            scope: scope_of(args)?,
             progress: Some(Arc::clone(progress)),
             ..defaults
         };
@@ -349,11 +349,8 @@ impl Tools {
     fn pointer_verify(&mut self, args: &Json, progress: &Progress) -> anyhow::Result<Json> {
         let p = open(&self.allow, args)?;
         let at = address(&p, args, "address")?;
-        let given = args["chains"].as_array().map(|given| {
-            (given.iter())
-                .map(|c| expr(c.as_str().context("each chain must be a string")?))
-                .collect::<anyhow::Result<Vec<_>>>()
-        });
+        let given = optional_texts(args, "chains")?
+            .map(|given| given.into_iter().map(expr).collect::<Result<Vec<_>, _>>());
         let given = given.transpose()?;
         let chains = given.as_deref().unwrap_or(&self.chains);
         let kept = p.verify_chains(chains, at)?;
@@ -366,22 +363,56 @@ impl Tools {
     }
 }
 
-/// Returns the string argument `key`.
-fn text<'a>(args: &'a Json, key: &str) -> anyhow::Result<&'a str> {
-    args[key]
-        .as_str()
-        .with_context(|| format!("`{key}` must be a string"))
+/// Returns the argument `key` as `read` gives it, or `None` when it is absent, and fails when it is not `what`.
+// Taking a wrong type for an absent option would answer another question than the client asked.
+fn optional<'a, T>(
+    args: &'a Json,
+    key: &str,
+    what: &str,
+    read: impl Fn(&'a Json) -> Option<T>,
+) -> anyhow::Result<Option<T>> {
+    match &args[key] {
+        Json::Null => Ok(None),
+        v => match read(v) {
+            Some(v) => Ok(Some(v)),
+            None => bail!("`{key}` must be {what}"),
+        },
+    }
 }
 
-/// Returns the non-negative integer argument `key`, as a JSON number or a decimal or 0x string.
-fn number(args: &Json, key: &str, default: usize) -> anyhow::Result<usize> {
-    let bad = || format!("`{key}` must be a non-negative integer");
-    match &args[key] {
-        Json::Null => Ok(default),
-        Json::Number(n) => Ok(n.as_u64().with_context(bad)? as usize),
-        Json::String(s) => Ok(parse_number(s).with_context(bad)?),
-        _ => bail!(bad()),
+/// Returns the string argument `key`, if given.
+fn optional_text<'a>(args: &'a Json, key: &str) -> anyhow::Result<Option<&'a str>> {
+    optional(args, key, "a string", Json::as_str)
+}
+
+/// Returns the string argument `key`.
+fn text<'a>(args: &'a Json, key: &str) -> anyhow::Result<&'a str> {
+    optional_text(args, key)?.with_context(|| format!("`{key}` must be a string"))
+}
+
+/// Returns the argument `key`, an array of strings, if given.
+fn optional_texts<'a>(args: &'a Json, key: &str) -> anyhow::Result<Option<Vec<&'a str>>> {
+    let texts = |v: &'a Json| v.as_array()?.iter().map(Json::as_str).collect();
+    optional(args, key, "an array of strings", texts)
+}
+
+/// Returns a non-negative integer, given as a JSON number or a decimal or 0x string.
+fn integer(v: &Json) -> Option<usize> {
+    match v {
+        Json::Number(n) => n.as_u64().map(|n| n as usize),
+        Json::String(s) => parse_number(s).ok(),
+        _ => None,
     }
+}
+
+/// Returns the [`integer`] argument `key`, if given.
+fn optional_number(args: &Json, key: &str) -> anyhow::Result<Option<usize>> {
+    optional(args, key, "a non-negative integer", integer)
+}
+
+/// Returns the [`integer`] argument `key`, or `default` when it is absent.
+fn number(args: &Json, key: &str, default: usize) -> anyhow::Result<usize> {
+    Ok(optional_number(args, key)?.unwrap_or(default))
 }
 
 /// Opens the process the `target` argument names, if the user allowed it.
@@ -401,10 +432,10 @@ fn address(p: &Process, args: &Json, key: &str) -> anyhow::Result<usize> {
 
 /// Returns the `type` argument, `f32` by default.
 fn value_type(args: &Json) -> anyhow::Result<ValueType> {
-    match &args["type"] {
-        Json::Null => Ok(ValueType::F32),
-        t => Ok(t.as_str().context("`type` must be a string")?.parse()?),
-    }
+    Ok(match optional_text(args, "type")? {
+        Some(ty) => ty.parse()?,
+        None => ValueType::F32,
+    })
 }
 
 /// Returns the `offset` and `limit` arguments, with the limit capped.
@@ -437,7 +468,7 @@ fn fatal(e: anyhow::Error) -> anyhow::Result<String> {
 /// Lists processes.
 fn list_processes(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
-    let name = args["name"].as_str();
+    let name = optional_text(args, "name")?;
     let all = mat::processes()?;
     let matched: Vec<_> = all
         .iter()
@@ -464,7 +495,8 @@ fn list_modules(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
 /// Lists readable regions.
 fn list_regions(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
-    let writable = args["writable_only"].as_bool().unwrap_or(false);
+    let writable = optional(args, "writable_only", "true or false", Json::as_bool)?;
+    let writable = writable.unwrap_or(false);
     let regions: Vec<_> = (open(allow, args)?.readable_regions()?.into_iter())
         .filter(|r| !writable || r.writable)
         .collect();
@@ -502,11 +534,8 @@ fn read_memory(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
 fn read_values(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
     let ty = value_type(args)?;
     let count = number(args, "count", 1)?.max(1);
-    let exprs: Vec<&str> = (args["addresses"].as_array())
-        .context("`addresses` must be an array of address expressions")?
-        .iter()
-        .map(|a| a.as_str().context("each address must be a string"))
-        .collect::<anyhow::Result<_>>()?;
+    let exprs = optional_texts(args, "addresses")?
+        .context("`addresses` must be an array of address expressions")?;
     let want = count.saturating_mul(ty.size());
     capped(exprs.len().saturating_mul(want))?;
     let p = open(allow, args)?;
@@ -578,7 +607,8 @@ fn condition(args: &Json, ty: ValueType, stage: Stage) -> anyhow::Result<Option<
     let first = stage == Stage::Start;
     let name = text(args, "condition")?;
     let v = |key| -> anyhow::Result<Value> { Ok(ty.parse(&value_text(args, key)?)?) };
-    let tolerance = args["tolerance"].as_f64();
+    let number = |v: &Json| v.as_f64().or_else(|| v.as_str()?.parse().ok());
+    let tolerance = optional(args, "tolerance", "a number", number)?;
     if tolerance.is_some() && name != "eq" {
         bail!("`tolerance` only applies to eq");
     }
@@ -634,12 +664,14 @@ fn scan_results(s: &Step, args: &Json) -> anyhow::Result<Json> {
 }
 
 /// Returns the scope the `module` and `scope` arguments ask for.
-fn scope_of(args: &Json) -> Scope {
-    match (args["module"].as_str(), args["scope"].as_str()) {
-        (Some(m), _) => Scope::Module(m.to_owned()),
-        (None, Some("all")) => Scope::All,
-        _ => Scope::Writable,
-    }
+fn scope_of(args: &Json) -> anyhow::Result<Scope> {
+    let scope = match optional_text(args, "scope")? {
+        None | Some("writable") => Scope::Writable,
+        Some("all") => Scope::All,
+        Some(s) => bail!("`scope` must be writable or all, not {s}"),
+    };
+    let module = optional_text(args, "module")?;
+    Ok(module.map_or(scope, |m| Scope::Module(m.to_owned())))
 }
 
 /// Returns a page of `chains`, out of `before` checked or found.
@@ -658,33 +690,35 @@ fn chains_json(chains: &[Expr], before: usize, args: &Json) -> anyhow::Result<Js
 fn find(allow: &Allow, args: &Json, progress: &Arc<Progress>) -> anyhow::Result<Json> {
     let (offset, limit) = page(args)?;
     let text_arg = text(args, "pattern")?;
-    let pattern = match args["kind"].as_str().unwrap_or("hex") {
+    let pattern = match optional_text(args, "kind")?.unwrap_or("hex") {
         "hex" => text_arg.parse()?,
         "text" => Pattern::bytes(text_arg.as_bytes()),
         "utf16" => Pattern::utf16(text_arg),
         k => bail!("`kind` must be hex, text or utf16, not {k}"),
     };
-    let int = |v: &Json, what: &str| -> anyhow::Result<usize> {
-        Ok(v.as_u64()
-            .with_context(|| format!("`{what}` needs integers"))? as usize)
+    let rip = |v: &Json| match v.as_array()?.as_slice() {
+        [field, len] => Some(Resolve::Rip {
+            field: integer(field)?,
+            len: integer(len)?,
+        }),
+        _ => None,
     };
-    let how = match (args["rip"].as_array(), &args["abs"]) {
-        (Some(r), _) => match r.as_slice() {
-            [field, len] => Resolve::Rip {
-                field: int(field, "rip")?,
-                len: int(len, "rip")?,
-            },
-            _ => bail!("`rip` is [displacement offset, instruction length]"),
-        },
-        (None, Json::Null) => Resolve::Here,
-        (None, a) => Resolve::Abs {
-            field: int(a, "abs")?,
-        },
+    let rip = optional(
+        args,
+        "rip",
+        "[displacement offset, instruction length]",
+        rip,
+    )?;
+    let how = match (rip, optional_number(args, "abs")?) {
+        (Some(_), Some(_)) => bail!("`rip` and `abs` can't both apply"),
+        (Some(rip), None) => rip,
+        (None, Some(field)) => Resolve::Abs { field },
+        (None, None) => Resolve::Here,
     };
     let p = open(allow, args)?;
     let opts = ScanOptions {
-        scope: scope_of(args),
-        align: args["align"].as_u64().map(|a| a as usize),
+        scope: scope_of(args)?,
+        align: optional_number(args, "align")?,
         progress: Some(Arc::clone(progress)),
         ..Default::default()
     };
@@ -709,7 +743,7 @@ fn find_refs(allow: &Allow, args: &Json, progress: &Arc<Progress>) -> anyhow::Re
     let p = open(allow, args)?;
     let at = address(&p, args, "address")?;
     let opts = ScanOptions {
-        scope: scope_of(args),
+        scope: scope_of(args)?,
         progress: Some(Arc::clone(progress)),
         ..Default::default()
     };
@@ -729,7 +763,7 @@ fn find_refs(allow: &Allow, args: &Json, progress: &Arc<Progress>) -> anyhow::Re
 
 /// Returns the module named in `args`, else the one containing `at`.
 fn module_for<'a>(mods: &'a [Module], at: usize, args: &Json) -> anyhow::Result<&'a Module> {
-    match args["module"].as_str() {
+    match optional_text(args, "module")? {
         Some(name) => Ok(mat::find_module(mods, name)?),
         None => Ok(mat::module_offset(mods, at)
             .with_context(|| format!("{at:#x} is not inside a module, so pass module"))?
@@ -864,5 +898,42 @@ mod tests {
             tools.search.undo().is_err(),
             "the cancelled filter left a step"
         );
+    }
+
+    #[test]
+    fn an_option_of_the_wrong_type_or_value_is_refused() {
+        let (mut tools, me) = own_tools();
+        let at = hex(KEPT.as_ptr() as usize);
+        let wrong = [
+            ("scan_start", "align", json!([1])),
+            ("scan_start", "align", json!("one")),
+            ("scan_start", "tolerance", json!("wide")),
+            ("scan_start", "scope", json!("everything")),
+            ("scan_start", "module", json!(5)),
+            ("scan_start", "type", json!(5)),
+            ("find", "kind", json!(1)),
+            ("find", "align", json!(1.5)),
+            ("find", "rip", json!("3,7")),
+            ("find", "rip", json!([3])),
+            ("find", "abs", json!(-1)),
+            ("find_refs", "scope", json!(true)),
+            ("find_code_refs", "module", json!(["app"])),
+            ("list_processes", "name", json!(5)),
+            ("list_regions", "writable_only", json!("yes")),
+            ("pointer_verify", "chains", json!("0x10")),
+            ("read_values", "addresses", json!([16])),
+        ];
+        for (tool, key, value) in wrong {
+            let mut args = json!({"target": me, "address": at, "condition": "eq", "value": 1, "pattern": "00"});
+            args[key] = value.clone();
+            let err = tools.call(tool, &args, &Arc::default()).unwrap();
+            let err = err.unwrap_err().to_string();
+            assert!(err.contains(&format!("`{key}`")), "{tool} {value}: {err}");
+        }
+        // Some clients send every number as text.
+        let args = json!({"align": "1", "count": "0x10", "limit": null});
+        assert_eq!(optional_number(&args, "align").unwrap(), Some(1));
+        assert_eq!(number(&args, "count", 5).unwrap(), 16);
+        assert_eq!(number(&args, "limit", 5).unwrap(), 5);
     }
 }
