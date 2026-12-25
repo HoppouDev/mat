@@ -1,6 +1,6 @@
 //! An MCP server over stdio for the `mat` library.
 //!
-//! It never writes to a target, as AGENTS.md requires.
+//! It writes to a target only in the two tools that AGENTS.md names.
 
 #![forbid(unsafe_code)]
 

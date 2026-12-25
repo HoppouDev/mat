@@ -1,8 +1,8 @@
 # AGENTS.md: `mat_mcp`
 
 The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../AGENTS.md#hard-rules-windows) apply.
-`mat_mcp` never writes to a target: hard rule 1 allows writes only through the library's write methods, and in the CLI only in `mat write`, so it does not cover this crate.
-Do not add a write tool until the user has extended rule 1 to `mat_mcp`.
+Hard rule 1 lets this crate write to a target only in `write_value`, through `Process::write_bytes`, and in `patch_memory`, through `Patch`.
+Do not add another tool that writes until the user has extended rule 1 to it.
 
 ## Scope
 
@@ -36,7 +36,8 @@ Numbers may also come as decimal or `0x` strings.
 
 ## Limits
 
-- The user names what a client may read with `--allow <pid, name or @dump file>` when the server starts, or passes `--allow-any` for every process.
+- A client may read and change every process the user can, unless the user names some with `--allow <pid, name or @dump file>` when the server starts.
+  `--allow-any` adds every process to those, which is only of use together with a dump.
   Every tool opens its target through `Allow::open`, which refuses the others, and `list_processes` leaves them out.
   A refusal reads the same whether or not such a process runs, so a client can't probe for them.
   A pid counts for the run that was alive at the start, and a name for every process that has it.
@@ -71,8 +72,10 @@ Numbers may also come as decimal or `0x` strings.
 | `disassemble` | `disassemble` |
 | `find_code_refs` | `code_refs` |
 | `make_signature` | `signatures` |
+| `write_value` | `Process::write_bytes` |
+| `patch_memory` | `Patch::apply` |
 
-Every tool is annotated `readOnlyHint: true` and `openWorldHint: false`.
+Every tool is annotated `openWorldHint: false`, those that write `readOnlyHint: false` and `destructiveHint: true`, and the others `readOnlyHint: true`.
 The cap limits what a call returns, not what it reads, so `make_signature` and `find_code_refs` still sweep whole modules, with progress and cancel like scans.
 `make_signature` returns only signatures the library verified, each with the `rip` or `abs` that `find` needs to resolve the address again after a restart or rebuild.
 `mat_mcp` enables the library's `disasm` and `serde` features explicitly, and on non-x86 hosts these three tools return the library's `Unsupported` error.

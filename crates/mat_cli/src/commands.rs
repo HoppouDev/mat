@@ -9,16 +9,16 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use clap::CommandFactory;
 use mat::{
-    Addr, Cell, ChainSearch, Dump, Expr, Guess, Memory, Process, Resolve, Resolver, Row,
+    Addr, Cell, ChainSearch, Dump, Expr, Guess, Memory, Patch, Process, Resolve, Resolver, Row,
     ScanOptions, Scope, SearchOptions, Session, Width,
 };
 use serde_json::{Value as Json, json};
 
 use crate::args::{
     ClassesArgs, Cli, CompletionsArgs, DisasmArgs, DumpArgs, FilterCmd, FindArgs, InspectArgs,
-    MakesigArgs, ObjectsArgs, OffsetArgs, PsArgs, PtrscanArgs, ReadArgs, RefsArgs, ResolveArgs,
-    ScanCmd, SessionArgs, SigArgs, SymbolsArgs, Target, TargetArgs, WatchArgs, WriteArgs,
-    shell_word,
+    MakesigArgs, ObjectsArgs, OffsetArgs, PatchArgs, PsArgs, PtrscanArgs, ReadArgs, RefsArgs,
+    ResolveArgs, ScanCmd, SessionArgs, SigArgs, SymbolsArgs, Target, TargetArgs, WatchArgs,
+    WriteArgs, shell_word,
 };
 use crate::files::{Readers, is_device, open_private, replace};
 use crate::output::{SHOW, hex_bytes, hexdump, joined, outln, print_json, report, with_progress};
@@ -325,6 +325,19 @@ pub(crate) fn write(ctx: &Ctx, a: &WriteArgs) -> anyhow::Result<()> {
         print_json(&json!({"address": at, "old": old, "new": new}));
     } else {
         outln!("{at:#014x} {old} -> {new}");
+    }
+    Ok(())
+}
+
+/// Replaces bytes, also in read-only memory.
+pub(crate) fn patch(ctx: &Ctx, a: &PatchArgs) -> anyhow::Result<()> {
+    let p = ctx.open_live(&a.target)?;
+    let at = Resolver::new(&p).resolve(&a.addr)?.at;
+    Patch::new().replace_hex(at, &a.old, &a.new)?.apply(&p)?;
+    if ctx.json() {
+        print_json(&json!({"address": at, "old": a.old, "new": a.new}));
+    } else {
+        outln!("{at:#014x} {} -> {}", a.old, a.new);
     }
     Ok(())
 }
@@ -745,6 +758,25 @@ mod tests {
         dir
     }
 
+    static PATCHED: AtomicU32 = AtomicU32::new(u32::from_le_bytes([1, 2, 3, 4]));
+
+    #[test]
+    fn a_patch_replaces_the_old_bytes_and_nothing_else() {
+        let at = format!("{:#x}", PATCHED.as_ptr() as usize);
+        let me = std::process::id().to_string();
+        let held = || PATCHED.load(Ordering::SeqCst).to_le_bytes();
+        let patched = run(&["patch", &me, &at, "02 02", "09 09"]);
+        // Windows has no such write, and there the old bytes are checked first as well.
+        assert!(patched.is_err() && held() == [1, 2, 3, 4]);
+        let patched = run(&["patch", &me, &at, "01 02", "09 08"]);
+        if cfg!(target_os = "linux") {
+            patched.unwrap();
+            assert_eq!(held(), [9, 8, 3, 4]);
+            run(&["patch", &me, &at, "09 08", "01 02"]).unwrap();
+        }
+        assert_eq!(held(), [1, 2, 3, 4]);
+    }
+
     static SCANNED: AtomicU32 = AtomicU32::new(0x3a7c_91d5);
 
     #[test]
@@ -800,7 +832,11 @@ mod tests {
         run(&["read", &dump, &at, "-t", "u32"]).unwrap();
         run(&["modules", &dump]).unwrap();
         run(&["inspect", &dump, &at, &at, "-n", "8"]).unwrap();
-        for changing in [["write", &dump, &at, "1"], ["watch", &dump, &at, &at]] {
+        for changing in [
+            vec!["write", &dump, &at, "1"],
+            vec!["watch", &dump, &at, &at],
+            vec!["patch", &dump, &at, "00", "01"],
+        ] {
             let refused = run(&changing).unwrap_err().to_string();
             assert!(refused.contains("needs a running process"), "{refused}");
         }

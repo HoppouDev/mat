@@ -93,6 +93,8 @@ pub(crate) enum Cmd {
     Disasm(DisasmArgs),
     /// Writes one value at an address, only to memory already mapped writable.
     Write(WriteArgs),
+    /// Replaces bytes at an address, also in read-only memory such as code, if it holds the old ones (Linux only).
+    Patch(PatchArgs),
     /// Dumps every readable region to one file, which `@file` then reads like the process.
     Dump(DumpArgs),
     /// Converts a byte offset in a dump file to the process address.
@@ -192,6 +194,17 @@ pub(crate) struct WriteArgs {
     pub value: String,
     #[arg(short, long, default_value = "f32")]
     pub r#type: ValueType,
+}
+
+/// Arguments of `mat patch`.
+#[derive(Args)]
+pub(crate) struct PatchArgs {
+    pub target: Target,
+    pub addr: Expr,
+    /// The hex bytes that must be there, such as `74 05`.
+    pub old: String,
+    /// As many hex bytes to put there.
+    pub new: String,
 }
 
 /// Arguments of `mat dump`.

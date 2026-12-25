@@ -84,7 +84,8 @@ fn speaks_both_protocol_eras() {
     let tools = replies[5]["result"]["tools"].as_array().unwrap();
     for t in tools {
         assert_eq!(t["inputSchema"]["type"], "object", "{t}");
-        assert_eq!(t["annotations"]["readOnlyHint"], true, "{t}");
+        let writes = ["write_value", "patch_memory"].contains(&t["name"].as_str().unwrap());
+        assert_eq!(t["annotations"]["readOnlyHint"], !writes, "{t}");
         assert!(t["description"].as_str().is_some_and(|d| !d.is_empty()));
     }
     assert!(replies[5]["result"]["ttlMs"].as_u64().is_some());
@@ -487,6 +488,50 @@ fn a_program_without_a_runtime_has_no_classes_or_objects() {
     let (refused, is_error) = s.call("find_objects", args);
     assert!(
         is_error && refused.to_string().contains("no module named"),
+        "{refused}"
+    );
+}
+
+static WRITTEN: AtomicU32 = AtomicU32::new(u32::from_le_bytes([1, 2, 3, 4]));
+
+#[test]
+fn values_and_bytes_are_written() {
+    let mut s = Live::start();
+    let at = format!("{:#x}", WRITTEN.as_ptr() as usize);
+    let held = || WRITTEN.load(Ordering::SeqCst).to_le_bytes();
+    let wrote = s.ok(
+        "write_value",
+        json!({"address": at, "type": "u8", "value": 9}),
+    );
+    assert_eq!((&wrote["old"], &wrote["new"]), (&json!(1), &json!(9)));
+    assert_eq!(held(), [9, 2, 3, 4]);
+    let (refused, is_error) = s.call(
+        "write_value",
+        json!({"address": at, "type": "u8", "value": 256}),
+    );
+    assert!(is_error, "{refused}");
+    let (refused, is_error) = s.call("write_value", json!({"address": "0x10", "value": 1}));
+    assert!(is_error, "{refused}");
+    // Nothing changes unless the old bytes are there.
+    let (refused, is_error) = s.call(
+        "patch_memory",
+        json!({"address": at, "old": "01 02", "new": "05 06"}),
+    );
+    assert!(is_error && held() == [9, 2, 3, 4], "{refused}");
+    if cfg!(target_os = "linux") {
+        s.ok(
+            "patch_memory",
+            json!({"address": at, "old": "09 02", "new": "05 06"}),
+        );
+        assert_eq!(held(), [5, 6, 3, 4]);
+    }
+    // A process the user did not allow is refused before anything is written.
+    let (refused, is_error) = s.call(
+        "write_value",
+        json!({"target": "1", "address": at, "value": 1}),
+    );
+    assert!(
+        is_error && refused.to_string().contains("--allow"),
         "{refused}"
     );
 }

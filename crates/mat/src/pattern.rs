@@ -107,6 +107,12 @@ impl Pattern {
         self.bytes.len()
     }
 
+    /// Returns the bytes that the pattern stands for, or `None` when it has a wildcard.
+    pub fn exact(&self) -> Option<&[u8]> {
+        let is_exact = self.mask.iter().all(|&m| m == u8::MAX);
+        is_exact.then_some(&self.bytes)
+    }
+
     /// Returns whether `b` starts with bytes that fit the pattern.
     pub fn matches(&self, b: &[u8]) -> bool {
         let fits = |((b, m), v): ((&u8, &u8), &u8)| b & m == *v;

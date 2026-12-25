@@ -1,6 +1,6 @@
 //! Changes to a program's code that are checked first and can be undone.
 
-use crate::{Addr, Error, Memory, Process, Result};
+use crate::{Addr, Error, Memory, ParseError, Pattern, Process, Result};
 
 /// Bytes to replace in a process, all of them or none.
 ///
@@ -84,6 +84,19 @@ impl Patch {
             new: new.to_vec(),
         });
         Ok(self)
+    }
+
+    /// Adds bytes to replace at `at`, both written as hex such as `74 05`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Parse`] for text that is no hex or has a wildcard, and otherwise fails as [`Patch::replace`] does.
+    pub fn replace_hex(self, at: impl Into<Addr>, old: &str, new: &str) -> Result<Self> {
+        let exact = |text: &str| {
+            let bytes = Pattern::parse_hex(text)?.exact().map(<[u8]>::to_vec);
+            bytes.ok_or_else(|| ParseError::new(text, "a patch takes no wildcards"))
+        };
+        self.replace(at, &exact(old)?, &exact(new)?)
     }
 
     /// Replaces the old bytes with the new ones, after checking that all of them are there.
@@ -170,5 +183,25 @@ mod tests {
             add(u64::MAX, &[1; 2], &[2; 2]),
             Err(Error::Overflow(_))
         ));
+    }
+
+    #[test]
+    fn hex_is_taken_without_wildcards() {
+        let at = 0x1000u64;
+        let hex = Patch::new().replace_hex(at, "74 05", "90 90").unwrap();
+        assert_eq!(
+            hex,
+            Patch::new().replace(at, &[0x74, 5], &[0x90; 2]).unwrap()
+        );
+        for (old, new) in [
+            ("74 ??", "90 90"),
+            ("74 05", "9? 90"),
+            ("74 05", ""),
+            ("x", "90"),
+        ] {
+            let error = Patch::new().replace_hex(at, old, new).unwrap_err();
+            assert!(matches!(error, Error::Parse(_)), "{old} {new}: {error}");
+        }
+        assert!(Patch::new().replace_hex(at, "74 05", "90").is_err());
     }
 }

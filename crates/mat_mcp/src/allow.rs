@@ -1,10 +1,10 @@
-//! Which processes and dumps a client may read, set by the user when the server starts.
+//! Which processes and dumps a client may reach, set by the user when the server starts.
 
 use anyhow::{Context, anyhow, bail};
 use mat::{Dump, Error, Memory, Pid, Process, ProcessInfo, Target};
 
 /// How the server is started.
-const USAGE: &str = "usage: mat-mcp --allow <pid, name or @dump file> [--allow ...]..., and --allow-any to let the client read every process you can";
+const USAGE: &str = "usage: mat-mcp [--allow <pid, name or @dump file>]..., where any --allow leaves out every other process unless --allow-any is there too";
 
 /// One target the user allowed.
 #[derive(Debug)]
@@ -17,16 +17,16 @@ enum Entry {
     Dump(String),
 }
 
-/// The targets a client may read.
+/// The targets a client may read and change.
 #[derive(Debug, Default)]
 pub(crate) struct Allow {
-    /// Whether every process the user can read is allowed, but still only the dumps that were named.
+    /// Whether every process the user can reach is allowed, but still only the dumps that were named.
     any: bool,
     entries: Vec<Entry>,
 }
 
 impl Allow {
-    /// Reads the server's arguments, which must allow something.
+    /// Reads the server's arguments, which allow every process unless they name some.
     pub(crate) fn from_args(args: impl IntoIterator<Item = String>) -> anyhow::Result<Self> {
         let mut args = args.into_iter();
         let mut allow = Allow::default();
@@ -40,9 +40,7 @@ impl Allow {
                 _ => bail!("unknown argument {arg}, {USAGE}"),
             }
         }
-        if !allow.any && allow.entries.is_empty() {
-            bail!(USAGE);
-        }
+        allow.any |= allow.entries.is_empty();
         Ok(allow)
     }
 
@@ -165,11 +163,18 @@ mod tests {
     }
 
     #[test]
-    fn a_server_needs_to_be_told_what_it_may_read() {
-        for bad in [&[] as &[&str], &["--allow"], &["app"], &["--allow", "0"]] {
+    fn every_process_is_allowed_unless_some_are_named() {
+        for bad in [&["--allow"] as &[&str], &["app"], &["--allow", "0"]] {
             assert!(allow(bad).is_err(), "{bad:?} was accepted");
         }
-        assert!(allow(&["--allow-any"]).unwrap().any);
+        for any in [
+            &[] as &[&str],
+            &["--allow-any"],
+            &["--allow", "app", "--allow-any"],
+        ] {
+            assert!(allow(any).unwrap().any, "{any:?}");
+        }
+        assert!(!allow(&["--allow", "app"]).unwrap().any);
     }
 
     #[test]

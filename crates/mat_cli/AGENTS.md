@@ -1,15 +1,15 @@
 # AGENTS.md: `mat_cli`
 
-The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../AGENTS.md#hard-rules-windows) apply, and rule 1 most directly: only the `write` subcommand may modify a target process, and only through `Process::write_bytes`.
+The [hard rules](../../AGENTS.md#hard-rules) and the [Windows hard rules](../../AGENTS.md#hard-rules-windows) apply, and rule 1 most directly: only the `write` and `patch` subcommands may modify a target process, `write` through `Process::write_bytes` and `patch` through `Patch`.
 
 ## Scope
 
 The crate is a thin wrapper that builds the `mat` binary.
-It only parses arguments (clap derive, one `Args` struct per subcommand), opens the session file, reads and writes saved pointer chains, formats output (text, or JSON with `--json`), and passes `mat write` values to `Process::write_bytes`.
+It only parses arguments (clap derive, one `Args` struct per subcommand), opens the session file, reads and writes saved pointer chains, formats output (text, or JSON with `--json`), and passes the values of `mat write` to `Process::write_bytes` and the bytes of `mat patch` to `Patch`.
 Anything that touches the target process goes through the [`mat` library](../mat/AGENTS.md).
 
 `<target>` is a pid, a process name, or `@` and the file of a dump.
-Every command that only reads takes a dump, while `write` and `watch` refuse one, and `filter` always reads the running process.
+Every command that only reads takes a dump, while `write`, `patch` and `watch` refuse one, and `filter` always reads the running process.
 Linux matches the command name, the executable's file name and `argv[0]`'s file name, and a name that matches several processes is an error listing their pids.
 A process that has exited does not count, even while its parent has not collected it yet.
 Windows matches the executable's file name.
@@ -27,6 +27,7 @@ Wherever an address is taken, it is an address expression such as `0x7f00`, `mod
 | `mat inspect <target> <addr>...` | Guess what each pointer-sized slot of `-n` bytes (default `0x100`) holds: a pointer (`-> module+offset`), a C++ object with its class, floats, integers or text, or for an object of a Mono or .NET program each field by its name, where several addresses are shown side by side and `*` marks slots that differ |
 | `mat disasm <target> <addr>` | Disassemble `-n` x86 instructions (default 20) with their bytes, labelling branch and data targets as `module+offset` |
 | `mat write <target> <addr> <value>` | Write one value of `--type` (default `f32`) and print the old and new value, refused unless the whole value is already mapped writable |
+| `mat patch <target> <addr> <old> <new>` | Replace hex bytes with as many others, also in read-only memory, refused unless the target holds the old ones, and only on Linux |
 | `mat dump <target> [-o file]` | Write every readable region to one file (default `dump.bin`) |
 | `mat offset <file> <offset>` | Translate a byte offset in a dump file to the process address |
 | `mat scan <target> eq\|range\|unknown …` | Start a session with what matches: numbers of `-t` type (default `f32`, several as `f32,i32`, or `any`), `-t text`, `utf16` or `bytes`, or a struct's `--fields` |

@@ -42,6 +42,7 @@ fn run(ctx: &Ctx, cmd: &Cmd) -> anyhow::Result<()> {
         Cmd::Inspect(a) => commands::inspect(ctx, a),
         Cmd::Disasm(a) => commands::disasm(ctx, a),
         Cmd::Write(a) => commands::write(ctx, a),
+        Cmd::Patch(a) => commands::patch(ctx, a),
         Cmd::Dump(a) => commands::dump(ctx, a),
         Cmd::Offset(a) => commands::offset(a),
         Cmd::Scan(a) => commands::scan(ctx, a),

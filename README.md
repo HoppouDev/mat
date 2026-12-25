@@ -5,8 +5,8 @@ It finds values, follows pointer chains and turns them into module-relative addr
 Everything that reads works on a running process and on a saved dump of one.
 Mat supports Linux and Windows, including Windows programs under Wine.
 
-`mat write` changes one value at a time and nothing else in the command modifies the target.
-Writes only go to memory the target already has mapped writable, and the target is never stopped.
+Only `mat write`, `mat patch` and two tools of the [MCP server](#mcp-server) modify a target, which is never stopped.
+`write` only goes to memory the target already has mapped writable, while `patch` also replaces bytes in read-only memory, such as code.
 
 > [!CAUTION]
 > Anti-cheat software may detect `mat` and programs built on its library.
@@ -150,7 +150,7 @@ mat inspect @old.bin '[module.dll+0x1234]'
 ```
 
 Pages the program never touched take no space.
-Only `write` and `watch` need the running process, and `filter` always reads it.
+Only `write`, `patch` and `watch` need the running process, and `filter` always reads it.
 
 ## Code signatures
 
@@ -181,6 +181,7 @@ Every printed signature was checked to match once and lead back to the address.
 | `mat inspect <target> <addr>...` | Each pointer-sized slot as its likely pointer, C++ object, floats, integers or text, or an object's fields by name (see [Unity, Mono and .NET](#unity-mono-and-net)), with several addresses side by side and `*` where they differ |
 | `mat disasm <target> <addr>` | x86 instructions with branch and data targets labelled |
 | `mat write <target> <addr> <value>` | Write one value of `-t` type (default `f32`) |
+| `mat patch <target> <addr> <old> <new>` | Replace hex bytes, also in code, if the target holds the old ones (Linux only) |
 | `mat find <target> <pattern>` | Byte patterns with `?` for any half of a byte, or `--text`/`--utf16`, with `-i` for either case |
 | `mat refs <target> <addr>` | Pointers into the bytes before `addr` |
 | `mat dump <target>` | Every readable region to one file, which `@file` reads (see [Dumps](#dumps)) |
@@ -267,7 +268,7 @@ Use integers for `bool` and enums, since they aren't valid for every byte patter
 It checks all the old bytes before it changes any and can be undone.
 The kernel gives the target its own copy of each page written, so the module's file stays untouched, and shared mappings are refused.
 The target keeps running meanwhile, so patch whole instructions.
-The `mat` command never patches.
+`mat patch app module.dll+0x5678 "74 05" "90 90"` does the same from the command line, and swapping the two undoes it.
 
 ### From a GUI
 
@@ -307,8 +308,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## MCP server
 
-`mat-mcp` lets an MCP client, such as an AI agent, use mat's reads, scans, pointer scans, disassembly and signatures: `list_processes`, `list_modules`, `list_symbols`, `list_classes`, `list_regions`, `read_memory`, `read_values`, `resolve`, `inspect`, `scan_start`, `scan_filter`, `scan_undo`, `scan_results`, `find`, `find_refs`, `find_objects`, `pointer_scan`, `pointer_verify`, `disassemble`, `find_code_refs` and `make_signature`.
-It never writes to the target.
+`mat-mcp` lets an MCP client, such as an AI agent, use mat's reads, scans, pointer scans, disassembly, signatures and writes: `list_processes`, `list_modules`, `list_symbols`, `list_classes`, `list_regions`, `read_memory`, `read_values`, `resolve`, `inspect`, `scan_start`, `scan_filter`, `scan_undo`, `scan_results`, `find`, `find_refs`, `find_objects`, `pointer_scan`, `pointer_verify`, `disassemble`, `find_code_refs`, `make_signature`, `write_value` and `patch_memory`.
+`write_value` changes one value in writable memory, and `patch_memory` replaces bytes also in code (Linux only).
 
 ```bash
 cargo build --release
@@ -316,10 +317,11 @@ chmod 700 target/release/mat-mcp
 sudo setcap cap_sys_ptrace=ep target/release/mat-mcp
 ```
 
-Add it to your client as a stdio server and name the programs it may read, for example `{"command": "/path/to/mat/target/release/mat-mcp", "args": ["--allow", "app"]}`.
+Add it to your client as a stdio server, for example `{"command": "/path/to/mat/target/release/mat-mcp"}`.
+The client can then read and change every process that you can.
+To limit it, name the programs with `"args": ["--allow", "app"]`, and the server refuses every other process and doesn't list it.
 Repeat `--allow` for more of them, each a process name, the pid of a running process, or `@` and the file of a dump.
-The server refuses every other process and doesn't list it, and it doesn't start without `--allow` unless you pass `--allow-any`.
-Dumps always have to be named, also with `--allow-any`.
+Dumps always have to be named, so pass `--allow-any` as well to reach a dump and every process.
 A name is what the process calls itself, so allow only names you trust.
 It speaks [MCP](https://modelcontextprotocol.io/specification) 2026-07-28 and also serves 2025-11-25 clients.
 Check that it can read a target when your client starts it, because a sandbox that sets no_new_privs drops file capabilities.
@@ -327,8 +329,9 @@ A scan for an unknown value keeps up to seven copies of the target's writable me
 
 > [!CAUTION]
 > Everything a tool returns goes to the model provider.
-> A call returns at most 4 KiB of target memory and there is no dump tool, but that memory can still hold secrets, so only allow programs whose memory you would share.
-> With the capability set, everyone who can run the file can read any process on the machine, which `chmod 700` prevents (see [Permissions](#permissions)).
+> A call returns at most 4 KiB of target memory and there is no dump tool, but that memory can still hold secrets, so name the programs with `--allow` unless you would share the memory of all of them.
+> A write or patch takes effect at once and can crash the program or lose its data, and nothing but your client asks you first.
+> With the capability set, the client can also read and change the processes of root and other users, and so can everyone who can run the file, which `chmod 700` prevents (see [Permissions](#permissions)).
 
 ## Development
 

@@ -1,13 +1,13 @@
 //! The MCP tools, with one schema and one handler per tool.
 //!
-//! None of them writes to a target.
+//! Only `write_value` and `patch_memory` write to a target.
 
 use std::borrow::Cow;
 
 use anyhow::{Context, bail};
 use mat::{
     Addr, Against, Case, Cell, ChainSearch, Cond, Encoding, Error, Expr, Fields, Guess, Kind,
-    MAX_INSN_LEN, Map, Memory, Module, Pattern, Process, Progress, Query, Resolve, Resolver,
+    MAX_INSN_LEN, Map, Memory, Module, Patch, Pattern, Process, Progress, Query, Resolve, Resolver,
     ScanOptions, ScanType, Scope, SearchOptions, Session, Target, Test, ValueType, parse_number,
 };
 use serde_json::{Value as Json, json};
@@ -52,7 +52,14 @@ pub(crate) struct Tools {
 
 /// Returns every tool's definition, in a fixed order.
 pub(crate) fn list() -> Vec<Json> {
-    [read_tools(), scan_tools(), pointer_tools(), code_tools()].concat()
+    [
+        read_tools(),
+        scan_tools(),
+        pointer_tools(),
+        code_tools(),
+        write_tools(),
+    ]
+    .concat()
 }
 
 /// Returns the tools that list and read memory.
@@ -240,6 +247,32 @@ fn code_tools() -> Vec<Json> {
     ]
 }
 
+/// Returns the tools that change a process.
+fn write_tools() -> Vec<Json> {
+    let mut tools = vec![
+        tool(
+            "write_value",
+            "Write one value into a running program, only where it has the memory mapped writable, and return the old and new value. Changes the program at once.",
+            &json!({"target": target(), "address": addr(), "value": value(),
+                   "type": {"type": "string", "enum": ValueType::ALL.map(ValueType::name), "description": "Value type, default f32"}}),
+            &["target", "address", "value"],
+        ),
+        tool(
+            "patch_memory",
+            "Replace bytes in a running program, also in read-only memory such as code, but only if it holds the old bytes. Call it with old and new swapped to undo it. The program keeps running meanwhile, so replace whole instructions. Linux only.",
+            &json!({"target": target(), "address": addr(),
+                   "old": {"type": "string", "description": "Hex bytes that must be there, such as 74 05"},
+                   "new": {"type": "string", "description": "As many hex bytes to put there"}}),
+            &["target", "address", "old", "new"],
+        ),
+    ];
+    for tool in &mut tools {
+        tool["annotations"] =
+            json!({"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false});
+    }
+    tools
+}
+
 /// Builds one read-only tool definition.
 fn tool(name: &str, description: &str, props: &Json, required: &[&str]) -> Json {
     json!({
@@ -252,7 +285,7 @@ fn tool(name: &str, description: &str, props: &Json, required: &[&str]) -> Json 
 
 /// Returns the schema of a target argument.
 fn target() -> Json {
-    json!({"type": "string", "description": "Process id, process name, or @file for a dump, which the user must have allowed"})
+    json!({"type": "string", "description": "Process id, process name, or @file for a dump, which the user must have named"})
 }
 
 /// Returns the schema of an address argument.
@@ -306,7 +339,7 @@ fn bytes(default: usize) -> Json {
 }
 
 impl Tools {
-    /// Starts without a scan, for a client that may read what `allow` names.
+    /// Starts without a scan, for a client that may reach what `allow` names.
     pub(crate) fn new(allow: Allow) -> Self {
         Tools {
             allow,
@@ -347,6 +380,8 @@ impl Tools {
             "disassemble" => disassemble(allow, args),
             "find_code_refs" => find_code_refs(allow, args, progress),
             "make_signature" => make_signature(allow, args, progress),
+            "write_value" => write_value(allow, args),
+            "patch_memory" => patch_memory(allow, args),
             #[cfg(test)]
             "panic" => panic!("a bug in a tool"),
             _ => return None,
@@ -856,6 +891,37 @@ fn read_values(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
         });
     }
     Ok(json!({"type": ty.name(), "results": rows}))
+}
+
+/// Opens the `target` argument for a write and returns where the `address` argument leads.
+fn writable(allow: &Allow, args: &Json) -> anyhow::Result<(Process, Addr)> {
+    let target = open(allow, args)?;
+    let at = address(&target, args)?;
+    let live = target
+        .live()
+        .context("a dump can't be changed, only a running process")?;
+    Ok((live.clone(), at))
+}
+
+/// Writes one value.
+fn write_value(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
+    let ty = match optional_text(args, "type")? {
+        Some(ty) => ty.parse()?,
+        None => ValueType::F32,
+    };
+    let new = ty.parse(&value_text(args, "value")?)?;
+    let (process, at) = writable(allow, args)?;
+    let old = process.read_values(at, ty, 1)?[0];
+    process.write_bytes(at, &new.to_bytes())?;
+    Ok(json!({"address": at, "type": ty.name(), "old": old, "new": new}))
+}
+
+/// Replaces bytes, also in read-only memory.
+fn patch_memory(allow: &Allow, args: &Json) -> anyhow::Result<Json> {
+    let (old, new) = (text(args, "old")?, text(args, "new")?);
+    let (process, at) = writable(allow, args)?;
+    Patch::new().replace_hex(at, old, new)?.apply(&process)?;
+    Ok(json!({"address": at, "old": old, "new": new}))
 }
 
 /// Evaluates an address expression.
