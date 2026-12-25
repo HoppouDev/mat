@@ -132,7 +132,7 @@ mat ptrscan app 0x7f12345678                                 # may print [Assemb
 .NET and most versions of Mono move objects when they collect garbage, so an address can be out of date a moment later, while names are followed anew each time.
 Unity does not move them.
 A collection during `ptrscan` can hide a chain, and running it again helps.
-`objects` lists only objects of exactly that class, and also those that wait to be collected.
+`objects` lists only objects of exactly that class, and also ones the program no longer uses, until their memory is used again.
 
 Mat supports every Mono from Unity 5 on, and Wine's and the desktop one except on 32-bit Linux.
 It does not support Unity's IL2CPP, .NET Framework, .NET 8 and earlier, native AOT, and single files built with .NET 9.

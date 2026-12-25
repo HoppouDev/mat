@@ -487,7 +487,8 @@ pub fn classes(mem: &impl Memory, map: &Map) -> Result<Vec<Class>> {
 mod tests {
     use super::fixture::{HEAP, Program, Version, program, programs};
     use super::*;
-    use crate::{ChainSearch, Expr, SearchOptions, inspect, symbols, verify_chains};
+    use crate::fixture::pe_file;
+    use crate::{Backing, ChainSearch, Expr, SearchOptions, inspect, symbols, verify_chains};
 
     fn resolve(p: &Program, address: &str) -> Result<crate::Resolved> {
         address.parse::<Expr>()?.resolve(&p.mem, &p.mem.map()?)
@@ -775,7 +776,7 @@ mod tests {
                 0x6000_0000,
                 start,
                 "rwx",
-                crate::Backing::Private,
+                Backing::Private,
             );
             let map = p.mem.map().unwrap();
             let opts = SearchOptions::default();
@@ -864,6 +865,20 @@ mod tests {
             resolve(&p, "app!Game.World"),
             Err(Error::Invalid(_))
         ));
+        // Up to .NET 8 the runtime describes nothing.
+        let old = crate::fixture::Fixture::new()
+            .region(
+                0x1_0000,
+                &pe_file(Width::W64),
+                "r--",
+                Backing::File("/x/coreclr.dll".into()),
+            )
+            .region(0x1_1000, &[0; 0x7000], "r-x", Backing::Private);
+        let error = classes(&old, &old.map().unwrap()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "coreclr.dll is older than .NET 9, which mat can't read"
+        );
     }
 
     #[test]
