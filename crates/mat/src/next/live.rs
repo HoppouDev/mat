@@ -1,7 +1,7 @@
 //! Tests that need the operating system, which touch only this process's own memory (hard rules).
 
 use std::fs::File;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::Pid;
@@ -669,4 +669,48 @@ fn one_mapping_is_looked_up_as_the_whole_list_has_it() {
             .unwrap()
             .is_empty()
     );
+}
+
+static PTR_ONE: AtomicUsize = AtomicUsize::new(1);
+static PTR_TWO: AtomicUsize = AtomicUsize::new(1);
+
+#[test]
+fn chains_from_statics_of_this_program_are_found() {
+    let p = me();
+    let obj = Box::new([0u8; 0x40]);
+    let to_obj = || AtomicUsize::new(obj.as_ptr() as usize);
+    let target = Addr::from(obj.as_ptr() as usize + 0x20);
+    // One static points at the object, and the other at a block with two pointers to it.
+    PTR_ONE.store(obj.as_ptr() as usize, Ordering::SeqCst);
+    let block = Box::new([AtomicUsize::new(0), to_obj(), to_obj()]);
+    PTR_TWO.store(block.as_ptr() as usize, Ordering::SeqCst);
+    let search = ChainSearch {
+        depth: 2,
+        max_offset: 0x100,
+        limit: usize::MAX,
+        ..ChainSearch::new(target)
+    };
+    let found = search.run(&p).unwrap();
+    let map = p.map().unwrap();
+    let start = |s: &AtomicUsize| -> Expr {
+        let label = map.label(Addr::from(s.as_ptr() as usize)).unwrap();
+        label.parse().unwrap()
+    };
+    // Only this test's chains, because parallel tests may change memory other chains go through.
+    let mine = [
+        Expr::chain(start(&PTR_ONE), &[0x20]),
+        Expr::chain(start(&PTR_TWO), &[size_of::<usize>() as u64, 0x20]),
+        Expr::chain(start(&PTR_TWO), &[2 * size_of::<usize>() as u64, 0x20]),
+    ];
+    for chain in &mine {
+        assert!(
+            found.contains(chain),
+            "{chain} not in {} chains",
+            found.len()
+        );
+    }
+    assert_eq!(verify_chains(&p, &mine, target).unwrap(), mine);
+    let depth = |e: &Expr| e.to_string().matches('[').count();
+    assert!(found.is_sorted_by_key(depth));
+    std::hint::black_box((&obj, &block));
 }

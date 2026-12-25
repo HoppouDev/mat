@@ -3,8 +3,8 @@
 use std::fs::File;
 use std::path::PathBuf;
 
-use mat::next::{self, Against, Query, Session, Test};
-use mat::{Cond, Pattern, Pid, Process, ScanOptions, Value, ValueType};
+use mat::next::{self, Addr, Against, ChainSearch, Query, Session, Test};
+use mat::{Cond, Pattern, Pid, Process, PtrScanOptions, ScanOptions, Value, ValueType};
 
 /// Bytes in the benchmark's buffer, enough that the rest of this process does not matter.
 const LEN: usize = 256 << 20;
@@ -86,6 +86,15 @@ fn changed(bencher: divan::Bencher<'_, '_>) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Finds pointer chains to the start of the buffer.
+#[divan::bench(sample_count = 5, sample_size = 1)]
+fn pointer_chains(bencher: divan::Bencher<'_, '_>) {
+    let (p, values) = (me(), numbers());
+    let target = values.as_ptr() as usize;
+    bencher.bench_local(|| p.pointer_scan(target, &PtrScanOptions::default()));
+    divan::black_box(&values);
+}
+
 /// Opens this process through the new interface.
 fn next_me() -> next::Process {
     let pid = Pid::current().expect("this process's pid fits a Pid");
@@ -160,5 +169,14 @@ fn next_changed(bencher: divan::Bencher<'_, '_>) {
             .expect("this process stays readable");
         s.undo().expect("there was a filter");
     });
+    divan::black_box(&values);
+}
+
+/// Finds pointer chains to the start of the buffer.
+#[divan::bench(sample_count = 5, sample_size = 1)]
+fn next_pointer_chains(bencher: divan::Bencher<'_, '_>) {
+    let (p, values) = (next_me(), numbers());
+    let search = ChainSearch::new(Addr::from(values.as_ptr() as usize));
+    bencher.bench_local(|| search.run(&p));
     divan::black_box(&values);
 }

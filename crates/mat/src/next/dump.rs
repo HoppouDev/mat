@@ -84,7 +84,7 @@ impl Dump {
         Dump::read_from(File::open(path)?)
     }
 
-    fn read_from(file: File) -> Result<Self> {
+    pub(crate) fn read_from(file: File) -> Result<Self> {
         let (store, index) = Store::open(file, Content::Dump)?;
         let mut d = Decoder(&index);
         let (run, width) = decode_target(&mut d)?;

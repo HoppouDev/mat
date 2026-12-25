@@ -122,6 +122,16 @@ pub enum Error {
         /// The limit that was passed.
         limit: usize,
     },
+    /// More pointers than [`super::ChainSearch::max_pointers`].
+    #[error(
+        "more than {limit} pointers by level {level} of the chain search, so use a lower depth or a smaller largest offset"
+    )]
+    TooManyPointers {
+        /// The limit that was passed.
+        limit: usize,
+        /// How many pointers the chains of that level follow.
+        level: usize,
+    },
     /// A file that is no dump or session of this version.
     #[error("{0}")]
     BadFile(String),

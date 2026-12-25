@@ -2,6 +2,7 @@
 
 mod addr;
 mod batch;
+mod chains;
 mod dump;
 mod error;
 mod expr;
@@ -16,9 +17,11 @@ mod memory;
 mod pattern;
 mod pieces;
 mod process;
+mod resolver;
 mod scan;
 mod search;
 mod store;
+mod watch;
 
 #[cfg(target_os = "linux")]
 #[path = "os/linux.rs"]
@@ -29,6 +32,7 @@ mod os;
 
 pub use addr::{Addr, Ptr32, Ptr64, Width};
 pub use batch::{Batch, Results, Slot};
+pub use chains::{Also, ChainSearch, verify_chains};
 pub use dump::Dump;
 pub use error::{Error, Result};
 pub use expr::{Expr, Resolved, parse_number};
@@ -37,8 +41,10 @@ pub use map::{Backing, Map, Module, Region, Scope};
 pub use memory::{Holes, Memory, ReadAt};
 pub use pattern::{Case, Encoding, Pattern};
 pub use process::{Process, Run};
+pub use resolver::Resolver;
 pub use scan::{Against, Held, Hit, Kind, Query, ScanOptions, Session, Test};
 pub use search::{SearchOptions, find, find_fields, refs};
+pub use watch::{Change, Watch};
 
 /// The smallest unit memory is mapped and protected in, on every supported platform.
 pub(crate) const PAGE: u64 = 0x1000;

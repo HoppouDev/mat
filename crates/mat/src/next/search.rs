@@ -163,18 +163,49 @@ pub(crate) fn search<T: Send + HasAddr>(
     can_be_zeros: bool,
     find: impl Fn(Addr, &[u8], &mut Vec<T>) + Sync,
 ) -> Result<Vec<T>> {
-    let tail = len as u64 - 1;
+    let work = plan(mem, regions, len, can_be_zeros)?;
+    if let Some(p) = opts.progress {
+        p.start(size_of_all(&work));
+    }
+    let found = search_pieces(mem, &work, opts, len, find)?;
+    if let Some(p) = opts.progress {
+        p.finish();
+    }
+    Ok(found)
+}
+
+/// Returns the pieces of `regions` to read for matches of `len` bytes.
+pub(crate) fn plan(
+    mem: &impl Memory,
+    regions: &[Region],
+    len: usize,
+    can_be_zeros: bool,
+) -> Result<Vec<Piece>> {
     let mut work: Vec<Piece> = Vec::new();
     for r in regions {
-        let all = pieces(mem, r, tail)?;
+        let all = pieces(mem, r, len as u64 - 1)?;
         // Matches of zeros are found by reading them, which only a search for zeros has to do.
         work.extend(all.into_iter().filter(|p| !p.is_zero || can_be_zeros));
     }
-    if let Some(p) = opts.progress {
-        p.start(work.iter().map(|p| p.range.end - p.range.start).sum());
-    }
+    Ok(work)
+}
+
+/// Returns how many bytes `work` covers.
+pub(crate) fn size_of_all(work: &[Piece]) -> u64 {
+    work.iter().map(|p| p.range.end - p.range.start).sum()
+}
+
+/// Searches as [`search`] does, in pieces from [`plan`], and leaves starting the progress to the caller.
+pub(crate) fn search_pieces<T: Send + HasAddr>(
+    mem: &impl Memory,
+    work: &[Piece],
+    opts: &SearchOptions<'_>,
+    len: usize,
+    find: impl Fn(Addr, &[u8], &mut Vec<T>) + Sync,
+) -> Result<Vec<T>> {
+    let tail = len as u64 - 1;
     let count = AtomicUsize::new(0);
-    let found = on_all_cores(&work, Holes::new, |read, piece| {
+    let found = on_all_cores(work, Holes::new, |read, piece| {
         let (mut all, mut at) = (Vec::new(), piece.range.start);
         while at < piece.range.end {
             let size = (piece.range.end - at).min(super::pieces::PIECE);
@@ -198,9 +229,6 @@ pub(crate) fn search<T: Send + HasAddr>(
         }
         Ok(all)
     })?;
-    if let Some(p) = opts.progress {
-        p.finish();
-    }
     Ok(found.concat())
 }
 
