@@ -1,7 +1,7 @@
 //! Which processes a client may read, set by the user when the server starts.
 
-use anyhow::{Context, bail};
-use mat::{Pid, Process, ProcessInfo};
+use anyhow::{Context, anyhow, bail};
+use mat::{Error, Pid, Process, ProcessInfo};
 
 /// How the server is started.
 const USAGE: &str = "usage: mat-mcp --allow <pid or name> [--allow <pid or name>]..., or mat-mcp --allow-any to let the client read every process you can";
@@ -49,15 +49,57 @@ impl Allow {
     }
 
     /// Opens the process `target` names, a pid or a name, if the user allowed it.
+    ///
+    /// Every other target gets the same answer whether or not it runs, so a client can't find out what else does.
     pub(crate) fn open(&self, target: &str) -> anyhow::Result<Process> {
-        let p = match Pid::from_target(target)? {
-            Some(pid) => Process::open(pid)?,
-            None => Process::find(target)?,
+        let pid = Pid::from_target(target)?;
+        let Allow::Only(entries) = self else {
+            return Ok(match pid {
+                Some(pid) => Process::open(pid)?,
+                None => Process::find(target)?,
+            });
         };
+        let refused = || anyhow!("{target} is not a process the user allowed with --allow");
+        let found = match pid {
+            Some(pid) => self.allows_pid(entries, pid)?.then_some(pid),
+            None => self.find(entries, target)?,
+        };
+        let p = Process::open(found.ok_or_else(refused)?)?;
+        // Another process can take the pid between the two looks.
         if !self.permits(&p)? {
-            bail!("{target} is not a process the user allowed with --allow");
+            return Err(refused());
         }
         Ok(p)
+    }
+
+    /// Returns whether the user allowed the process with `pid`, by its pid or its name.
+    fn allows_pid(&self, entries: &[Entry], pid: Pid) -> anyhow::Result<bool> {
+        let is_run =
+            |e: &Entry| matches!(e, Entry::Run(run) if run.pid() == pid && run.is_same_run());
+        if entries.iter().any(is_run) {
+            return Ok(true);
+        }
+        // Names are looked up only when they matter, because Windows can't tell them.
+        let has_names = entries.iter().any(|e| matches!(e, Entry::Name(_)));
+        Ok(has_names && (mat::processes()?.iter()).any(|p| p.pid == pid && self.lists(p)))
+    }
+
+    /// Returns the pid of the one allowed process named `name`, or `None` for a name that says nothing about allowed ones.
+    fn find(&self, entries: &[Entry], name: &str) -> anyhow::Result<Option<Pid>> {
+        let all = mat::processes()?;
+        let named = all.iter().filter(|p| self.lists(p) && p.is_named(name));
+        let pids: Vec<Pid> = named.map(|p| p.pid).collect();
+        let is_allowed = |e: &Entry| matches!(e, Entry::Name(n) if n.eq_ignore_ascii_case(name));
+        match pids.as_slice() {
+            [pid] => Ok(Some(*pid)),
+            [] if entries.iter().any(is_allowed) => Err(Error::NoProcess(name.to_owned()).into()),
+            [] => Ok(None),
+            _ => Err(Error::AmbiguousProcess {
+                name: name.to_owned(),
+                pids,
+            }
+            .into()),
+        }
     }
 
     /// Returns whether the user allowed `p`.
@@ -89,7 +131,7 @@ impl Allow {
         match self {
             Allow::Any => true,
             Allow::Only(entries) => entries.iter().any(|e| match e {
-                Entry::Run(run) => run.pid() == info.pid,
+                Entry::Run(run) => run.pid() == info.pid && run.is_same_run(),
                 Entry::Name(name) => info.is_named(name),
             }),
         }
@@ -134,5 +176,27 @@ mod tests {
             );
             assert!(!all.iter().any(|p| other.lists(p)));
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_refusal_does_not_tell_whether_the_process_runs() {
+        let only_me = allow(&["--allow", &std::process::id().to_string()]).unwrap();
+        let answer = |allow: &Allow, target: &str| {
+            let err = allow.open(target).unwrap_err().to_string();
+            err.replace(target, "<target>")
+        };
+        // Pid 1 always runs, and no pid is this large.
+        let running = std::fs::read_to_string("/proc/1/comm").unwrap();
+        let refused = answer(&only_me, "1");
+        assert!(refused.contains("--allow"), "{refused}");
+        for target in ["2147483647", running.trim_end(), "no-such-app"] {
+            assert_eq!(answer(&only_me, target), refused, "{target}");
+        }
+        // The user's own names still get a useful answer.
+        let named = allow(&["--allow", "no-such-app"]).unwrap();
+        let missing = answer(&named, "no-such-app");
+        assert!(missing.contains("no process named"), "{missing}");
+        assert_eq!(answer(&named, "1"), refused);
     }
 }

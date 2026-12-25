@@ -32,6 +32,7 @@ When a call carries `_meta.progressToken`, the server sends `notifications/progr
 
 - The user names the processes a client may read with `--allow <pid or name>` when the server starts, or passes `--allow-any`.
   Every tool opens its target through `Allow::open`, which refuses the others, and `list_processes` leaves them out.
+  A refusal reads the same whether or not such a process runs, so a client can't probe for them.
   A pid counts for the run that was alive at the start, and a name for every process that has it.
 - A call returns at most 4096 bytes of target memory, counting raw bytes, typed values, inspect text and disassembled code (15 bytes per instruction asked for).
   Addresses and pointer chains don't count.
