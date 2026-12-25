@@ -9,13 +9,13 @@ const HEADER_LEN: usize = 0x40;
 const E_LFANEW: usize = 0x3c;
 /// Bytes of the PE signature, file header and optional header up to `SizeOfImage`.
 const PE_HEADER_LEN: usize = 0x54;
-/// Offset of `Machine` in the PE header.
-const PE_MACHINE: usize = 4;
 /// Offset of `NumberOfSections` in the PE header.
 const PE_SECTIONS: usize = 6;
 /// Offset of `SizeOfOptionalHeader` in the PE header.
 const PE_OPTIONAL_LEN: usize = 0x14;
 /// Offset of the optional header in the PE header, with the section table right after it.
+///
+/// It starts with a magic number that gives the pointer width.
 const PE_OPTIONAL: usize = 0x18;
 /// Offset of `SizeOfImage`, which is the same in PE32 and PE32+.
 const PE_SIZE_OF_IMAGE: usize = 0x50;
@@ -86,6 +86,8 @@ pub(crate) struct Image {
     pub end: usize,
     /// Whether it is loaded to run, and not its file mapped as data.
     pub is_loaded: bool,
+    /// Bytes of its pointers, if its header tells.
+    pub ptr_size: Option<usize>,
 }
 
 /// What a header says about its image.
@@ -143,30 +145,23 @@ fn pe_header(p: &Process, base: usize, dos: &[u8]) -> Result<Option<(usize, Vec<
         .map(|nt| (at, nt)))
 }
 
-/// Returns the pointer width of the PE image at `base`, from its machine type.
-pub(crate) fn pe_ptr_size(p: &Process, base: usize) -> Result<Option<usize>> {
-    let Some(dos) = header(p, base)? else {
-        return Ok(None);
-    };
-    Ok(
-        pe_header(p, base, &dos)?.and_then(|(_, nt)| match u16_at(&nt, PE_MACHINE) {
-            // The machine types of i386 and ARMv7.
-            0x14c | 0x1c4 => Some(4),
-            // The machine types of x86-64 and ARM64.
-            0x8664 | 0xaa64 => Some(8),
-            _ => None,
-        }),
-    )
+/// Returns the pointer width that the PE header `nt` gives.
+// The machine type says 32-bit for managed programs that run as 64-bit ones, and only the magic is right for them once loaded.
+fn pe_ptr_size(nt: &[u8]) -> Option<usize> {
+    match u16_at(nt, PE_OPTIONAL) {
+        0x10b => Some(4),
+        0x20b => Some(8),
+        _ => None,
+    }
 }
 
-/// Returns the pointer width of the little-endian ELF image at `base`, from its class.
-pub(crate) fn elf_ptr_size(p: &Process, base: usize) -> Result<Option<usize>> {
-    let eh = header(p, base)?.filter(|eh| eh.starts_with(b"\x7fELF") && eh[EI_DATA] == 1);
-    Ok(eh.and_then(|eh| match eh[EI_CLASS] {
-        1 => Some(4),
-        2 => Some(8),
+/// Returns the pointer width that the ELF header `eh` gives.
+fn elf_ptr_size(eh: &[u8]) -> Option<usize> {
+    match (eh[EI_DATA], eh[EI_CLASS]) {
+        (1, 1) => Some(4),
+        (1, 2) => Some(8),
         _ => None,
-    }))
+    }
 }
 
 /// Returns the ELF or PE image whose header `r` starts with, if any, out of a process's `regions`.
@@ -175,22 +170,18 @@ pub(crate) fn at(p: &Process, regions: &[Region], r: &Region) -> Result<Option<I
     let Some(head) = header(p, base)? else {
         return Ok(None);
     };
-    let layout = if head.starts_with(b"\x7fELF") {
-        elf_layout(p, base, &head)?
+    let (layout, ptr_size) = if head.starts_with(b"\x7fELF") {
+        (elf_layout(p, base, &head)?, elf_ptr_size(&head))
     } else if let Some((at, nt)) = pe_header(p, base, &head)? {
-        Some(pe_layout(p, at, &nt)?)
+        (Some(pe_layout(p, at, &nt)?), pe_ptr_size(&nt))
     } else {
         return Ok(None);
     };
-    Ok(Some(match layout.filter(|l| is_loaded(l, regions, r)) {
-        Some(l) => Image {
-            end: base.saturating_add(l.size),
-            is_loaded: true,
-        },
-        None => Image {
-            end: r.end,
-            is_loaded: false,
-        },
+    let loaded = layout.filter(|l| is_loaded(l, regions, r));
+    Ok(Some(Image {
+        end: (loaded.as_ref()).map_or(r.end, |l| base.saturating_add(l.size)),
+        is_loaded: loaded.is_some(),
+        ptr_size,
     }))
 }
 

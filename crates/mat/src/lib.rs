@@ -319,15 +319,18 @@ impl Process {
     fn detect_ptr_size(&self, regions: &[Region]) -> Result<Option<usize>> {
         let name = |r: &Region| r.path.as_deref().map(file_name);
         for r in regions {
+            // A runtime such as Mono maps a program's file only as data, and the program runs as wide as the runtime.
             if name(r).is_some_and(|n| n.to_ascii_lowercase().ends_with(".exe"))
-                && let Some(n) = image::pe_ptr_size(self, r.start)?
+                && let Some(image) = image::at(self, regions, r)?
+                && image.is_loaded
+                && let Some(n) = image.ptr_size
             {
                 return Ok(Some(n));
             }
         }
         let exe = sys::exe_name(self.pid);
         match regions.iter().find(|r| exe.is_some() && name(r) == exe) {
-            Some(r) => image::elf_ptr_size(self, r.start),
+            Some(r) => Ok(image::at(self, regions, r)?.and_then(|image| image.ptr_size)),
             None => Ok(None),
         }
     }

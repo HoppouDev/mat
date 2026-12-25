@@ -657,18 +657,26 @@ fn mapped_data_file_is_not_a_module() {
 
 /// Bytes the image of [`pe_file`] spans once loaded.
 const PE_IMAGE_LEN: usize = 0x8000;
+/// The magic of a PE image with 4-byte pointers.
+const PE32: u16 = 0x10b;
+/// The magic of a PE image with 8-byte pointers.
+const PE64: u16 = 0x20b;
 
 /// The headers of a PE file two pages long, with one code section that is loaded at 0x1000.
-fn pe_file() -> Vec<u8> {
+///
+/// Its machine type is i386, which any-CPU programs keep when they run as 64-bit ones, and `magic` gives its pointer width.
+fn pe_file(magic: u16) -> Vec<u8> {
     let mut b = vec![0u8; 0x200];
     let mut put = |at: usize, bytes: &[u8]| b[at..at + bytes.len()].copy_from_slice(bytes);
     let word = |v: usize| (v as u32).to_le_bytes();
     put(0, b"MZ");
     put(0x3c, &word(0x80));
     put(0x80, b"PE\0\0");
+    put(0x84, &[0x4c, 0x01]);
     // One section, and an optional header of 0xf0 bytes before the section table.
     put(0x86, &[1, 0]);
     put(0x94, &[0xf0, 0]);
+    put(0x98, &magic.to_le_bytes());
     put(0xd0, &word(PE_IMAGE_LEN));
     let section = 0x80 + 0x18 + 0xf0;
     // Its address once loaded, its length and offset in the file, and the flag for code.
@@ -685,7 +693,7 @@ fn a_module_is_where_its_image_is_loaded_and_not_where_its_file_is_mapped() {
     let (copy, image) = (first.min(second), first.max(second));
     // The loaded image repeats the header where its code section starts, as managed runtimes map it.
     for at in [copy, image, image + 0x1000] {
-        p.write_bytes(at, &pe_file()).unwrap();
+        p.write_bytes(at, &pe_file(PE64)).unwrap();
     }
     let path = PathBuf::from("/x/module.dll");
     let part = |start, end, executable| Region {
@@ -720,6 +728,37 @@ fn a_module_is_where_its_image_is_loaded_and_not_where_its_file_is_mapped() {
     assert_eq!(found(&[as_data]), [(copy, copy + 0x2000)]);
     unmap_pages(first, 3 * 4096);
     unmap_pages(second, 3 * 4096);
+}
+
+#[test]
+fn pointers_are_as_wide_as_in_the_program_that_runs() {
+    let p = me();
+    let base = three_pages();
+    let part = |start, end, executable| Region {
+        executable,
+        path: Some("/x/program.exe".into()),
+        ..Region {
+            start,
+            end,
+            ..three_page_region(start)
+        }
+    };
+    let loaded = [
+        part(base, base + 0x1000, false),
+        part(base + 0x1000, base + 0x3000, true),
+    ];
+    // The machine type is the same for both, so it can't tell them apart.
+    for (magic, width) in [(PE32, 4), (PE64, 8)] {
+        p.write_bytes(base, &pe_file(magic)).unwrap();
+        assert_eq!(p.detect_ptr_size(&loaded).unwrap(), Some(width));
+    }
+    // Only a data copy of a 32-bit program, so this process's own program counts.
+    p.write_bytes(base, &pe_file(PE32)).unwrap();
+    let mut regions = vec![part(base, base + 0x2000, false)];
+    regions.extend(p.regions().unwrap());
+    let width = p.detect_ptr_size(&regions).unwrap();
+    assert_eq!(width, Some(size_of::<usize>()));
+    unmap_pages(base, 3 * 4096);
 }
 
 #[test]

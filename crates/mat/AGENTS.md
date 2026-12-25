@@ -112,7 +112,9 @@ Neighbouring anonymous mappings are never counted as part of a module, since the
 Addresses are `Expr` values: numbers, module names, `+`/`-`, and `[x]` to read the pointer at `x`, so `[[m.dll+0x10]+0x8]+0x48` is a pointer chain (`Expr::chain` builds one from a start and offsets).
 A `+` or `-` ends a module name only when a number or `[` follows it, so names such as `libstdc++.so.6` work.
 Names with spaces are quoted.
-Pointers are read as wide as the target's (`Process::ptr_size`, from the main `.exe`'s PE machine type, else the ELF class of `/proc/<pid>/exe`), so 32-bit programs under Wine work.
+Pointers are read as wide as the target's (`Process::ptr_size`), so 32-bit programs under Wine work.
+The width comes from the optional header's magic of a loaded `.exe`, because the PE machine type also says i386 for managed any-CPU programs that run as 64-bit ones, else from the ELF class of `/proc/<pid>/exe`.
+An `.exe` that a runtime such as Mono only maps as data does not count.
 Arithmetic that overflows is an error.
 
 ## Dump format
