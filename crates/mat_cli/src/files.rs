@@ -14,10 +14,11 @@ pub(crate) enum Readers {
     Anyone,
 }
 
-/// Creates or empties the file at `path`, and a new one is readable only by `readers`.
+/// Creates the file at `path`, readable only by `readers`, and fails when something is already there.
+// A file that exists would keep its own permissions, and a link would lead to another file.
 fn create(path: &Path, readers: Readers) -> anyhow::Result<File> {
     let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     if readers == Readers::User {
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
@@ -61,7 +62,7 @@ pub(crate) fn write_beside<T>(
     write: impl FnOnce(&mut File) -> anyhow::Result<T>,
 ) -> anyhow::Result<(PathBuf, T)> {
     let tmp = with_suffix(path, ".tmp");
-    // One left by a killed run may be readable by others, and a missing one needs no removal.
+    // One left by a killed run is in the way, and if it can't be removed, creating the new one fails.
     let _ = std::fs::remove_file(&tmp);
     let mut file = create(&tmp, readers)?;
     let written = write(&mut file);
@@ -125,6 +126,29 @@ mod tests {
         let mode = file.metadata().unwrap().permissions().mode();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(mode & 0o077, 0, "{mode:o}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_temporary_file_that_can_not_be_removed_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("mat-cli-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dump.bin");
+        let tmp = with_suffix(&path, ".tmp");
+        std::fs::write(&tmp, "old").unwrap();
+        let set_mode = |mode| std::fs::set_permissions(&dir, PermissionsExt::from_mode(mode));
+        set_mode(0o500).unwrap();
+        // Root may change the folder anyway, which leaves nothing to test.
+        let is_locked = std::fs::write(dir.join("probe"), "").is_err();
+        let written = write_beside(&path, Readers::User, |f| Ok(f.write_all(b"memory")?));
+        set_mode(0o700).unwrap();
+        let left = std::fs::read(&tmp);
+        std::fs::remove_dir_all(&dir).unwrap();
+        if is_locked {
+            assert!(written.is_err());
+            assert_eq!(left.unwrap(), b"old");
+        }
     }
 
     #[test]

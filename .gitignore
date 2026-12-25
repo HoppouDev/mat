@@ -1,5 +1,7 @@
 /target/
 
-# memory dumps and session snapshots: may contain tokens/credentials
+# memory dumps, session snapshots and sessions: may contain tokens/credentials
 *.bin
+*.bin.tmp
 *.snap-*
+cands.txt*

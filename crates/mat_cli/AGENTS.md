@@ -59,7 +59,7 @@ Each `filter` narrows the snapshot until at most 100 000 candidates are left, th
 The session is written to `<file>.tmp` before the old one moves into the history, so a failed write keeps the previous candidates, and an unfinished snapshot is deleted.
 A permission error, an exited process, or an empty range aborts `scan`/`filter` before the file is written.
 Addresses that became unreadable (freed memory) are dropped silently.
-Dumps, snapshots and sessions hold the target's memory, so `files.rs` creates them with mode 600 on Unix.
+Dumps, snapshots and sessions hold the target's memory, so `files.rs` creates them with mode 600 on Unix, and refuses a temporary file that is already there and can't be removed.
 Every output file is written as `<file>.tmp` and renamed over the old one, so a wrong target or a failed dump keeps it, and a link keeps pointing at its file.
 A device such as `/dev/null` or a pipe is written in place, because a rename would replace it, so a session there has no history and can't start from a snapshot.
 
