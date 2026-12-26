@@ -13,7 +13,7 @@ What both front ends need belongs here too, such as `Target` (a process or a dum
 | `memory.rs`, `batch.rs`, `addr.rs` | The reading interface, many reads at once, addresses and typed pointers |
 | `process.rs`, `os/`, `pid.rs`, `procs.rs` | A running process, the only code that writes to one, and the platform calls |
 | `map.rs`, `image.rs`, `symbols.rs` | Regions and modules, ELF and PE headers, exported names |
-| `dump.rs`, `store.rs`, `target.rs` | Dumps, the file they share with sessions, and a target of either kind |
+| `dump.rs`, `store.rs`, `private.rs`, `target.rs` | Dumps, the file they share with sessions, and a target of either kind |
 | `scan/` | The scan engine, sessions and what they look for |
 | `pieces.rs`, `search.rs`, `pattern.rs`, `fields.rs` | Splitting work over all cores, searches, and what they match |
 | `expr.rs`, `resolver.rs`, `watch.rs`, `chains.rs` | Address expressions, resolving them for long, changes, and pointer chains |
@@ -67,6 +67,7 @@ Parsers return `ParseError`, and everything else returns `Error`, which wraps it
 
 A `Session` is a first scan and the filters after it, in one file.
 A `Query` says what the first scan looks for: every value of some types, numbers that meet a condition, bytes or text, or the fields of a struct.
+A `Condition` is either of them while its values are still text, which is how every front end takes them.
 A `Test` says what a filter keeps, compared with the last step or the first scan (`Against`).
 A kind of candidate that a test does not fit, such as integers for 1.5, is dropped while another one is left.
 Regions are cut into pieces of 1 MiB (`pieces.rs`) that all threads take from one queue.

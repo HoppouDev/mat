@@ -10,7 +10,7 @@ use anyhow::{Context, bail};
 use clap::CommandFactory;
 use mat::{
     Addr, Cell, ChainSearch, Dump, Expr, Guess, Memory, Patch, Process, Resolve, Resolver, Row,
-    ScanOptions, Scope, SearchOptions, Session, Width,
+    ScanOptions, Scope, SearchOptions, Session, Width, open_private,
 };
 use serde_json::{Value as Json, json};
 
@@ -20,7 +20,7 @@ use crate::args::{
     ResolveArgs, ScanCmd, SessionArgs, SigArgs, SymbolsArgs, Target, TargetArgs, WatchArgs,
     WriteArgs, shell_word,
 };
-use crate::files::{Readers, is_device, open_private, replace};
+use crate::files::{Readers, is_device, replace};
 use crate::output::{SHOW, hex_bytes, hexdump, joined, outln, print_json, report, with_progress};
 
 /// How results are printed.
@@ -372,7 +372,10 @@ pub(crate) fn scan(ctx: &Ctx, a: &ScanCmd) -> anyhow::Result<()> {
     // A device such as `/dev/null` keeps nothing, so the scan is only shown.
     let mut session = match is_device(path) {
         true => Session::temporary()?,
-        false => Session::open(open_private(path)?).with_context(|| {
+        false => Session::open(
+            open_private(path).with_context(|| format!("opening {}", path.display()))?,
+        )
+        .with_context(|| {
             let path = path.display();
             format!("{path} is in the way, so delete it or choose another file with -c")
         })?,
@@ -402,10 +405,17 @@ fn load_to_change(path: &Path) -> anyhow::Result<Session> {
 
 /// Narrows the session.
 pub(crate) fn filter(ctx: &Ctx, a: &FilterCmd) -> anyhow::Result<()> {
-    a.check()?;
+    let cond = a.condition()?;
     let mut session = load_to_change(&a.cands)?;
     let p = ctx.sized(Process::open(session.run()?.pid)?);
-    with_progress(|progress| session.filter(&p, a.against(), |kind| a.test(kind), Some(progress)))?;
+    with_progress(|progress| {
+        session.filter(
+            &p,
+            a.against(),
+            |kind| cond.test(kind, &a.r#type, a.value.case()),
+            Some(progress),
+        )
+    })?;
     report(&session, &a.cands, ctx.format)
 }
 

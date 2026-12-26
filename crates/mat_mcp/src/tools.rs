@@ -6,9 +6,9 @@ use std::borrow::Cow;
 
 use anyhow::{Context, bail};
 use mat::{
-    Addr, Against, Case, Cell, ChainSearch, Cond, Encoding, Error, Expr, Fields, Guess, Kind,
+    Addr, Against, Case, Cell, ChainSearch, Condition, Encoding, Error, Expr, Fields, Guess,
     MAX_INSN_LEN, Map, Memory, Module, Patch, Pattern, Process, Progress, Query, Resolve, Resolver,
-    ScanOptions, ScanType, Scope, SearchOptions, Session, Target, Test, ValueType, parse_number,
+    ScanOptions, ScanType, Scope, SearchOptions, Session, Target, ValueType, parse_number,
 };
 use serde_json::{Value as Json, json};
 
@@ -434,28 +434,19 @@ impl Tools {
         };
         let case = case(args)?;
         let wanted = match given_fields(args)? {
-            Some(fields) => Wanted::Fields(fields),
-            None => Wanted::read(args, Stage::Filter)?,
+            Some(fields) => Condition::Fields(fields),
+            None => condition(args, Stage::Filter)?,
         };
-        if against == Against::First && !matches!(wanted, Wanted::Earlier(_) | Wanted::Delta(_)) {
+        if against == Against::First && !wanted.compares() {
             bail!("`against` only applies to conditions that compare with an earlier value");
         }
-        let test = |kind| match (kind, &wanted) {
-            (_, Wanted::Fields(fields)) => Ok(Test::Fields(fields.clone())),
-            (Kind::Bytes(_), Wanted::Eq(value, _)) => {
-                let wrong = || Error::Invalid(format!("the scan was not for {written}"));
-                let pattern = written.pattern(value, case)?;
-                pattern.map(Test::Bytes).ok_or_else(wrong)
-            }
-            (Kind::Bytes(_), Wanted::Earlier(cond)) => Ok(Test::Number(*cond)),
-            (Kind::Bytes(_), _) => Err(Error::Invalid(
-                "text, bytes and fields can only be filtered with eq, changed, unchanged or fields"
-                    .into(),
-            )),
-            (Kind::Number(ty), wanted) => Ok(Test::Number(wanted.cond(ty)?)),
-        };
         let (session, target) = self.scanned()?;
-        session.filter(&target, against, test, Some(progress))?;
+        session.filter(
+            &target,
+            against,
+            |kind| wanted.test(kind, &written, case),
+            Some(progress),
+        )?;
         step_json(session)
     }
 
@@ -536,69 +527,33 @@ enum Stage {
     Filter,
 }
 
-/// A condition as the client wrote it, before the type of its values is known.
-enum Wanted<'a> {
-    Unknown,
-    /// A value and how far a float may be from it.
-    Eq(Cow<'a, str>, Option<f64>),
-    Range(Cow<'a, str>, Cow<'a, str>),
-    Ne(Cow<'a, str>),
-    Gt(Cow<'a, str>),
-    Lt(Cow<'a, str>),
-    Delta(Cow<'a, str>),
-    /// A comparison with an earlier value that needs nothing else.
-    Earlier(Cond),
-    Fields(Fields),
-}
-
-impl<'a> Wanted<'a> {
-    /// Reads the condition in `args`.
-    fn read(args: &'a Json, stage: Stage) -> anyhow::Result<Self> {
-        let first = stage == Stage::Start;
-        let name = text(args, "condition")?;
-        let number = |v: &Json| v.as_f64().or_else(|| v.as_str()?.parse().ok());
-        let tolerance = optional(args, "tolerance", "a number", number)?;
-        if tolerance.is_some() && name != "eq" {
-            bail!("`tolerance` only applies to eq");
-        }
-        let value = || value_text(args, "value");
-        Ok(match name {
-            "eq" => Wanted::Eq(value()?, tolerance),
-            "range" => Wanted::Range(value_text(args, "min")?, value_text(args, "max")?),
-            "unknown" if first => Wanted::Unknown,
-            "ne" if !first => Wanted::Ne(value()?),
-            "gt" if !first => Wanted::Gt(value()?),
-            "lt" if !first => Wanted::Lt(value()?),
-            "changed" if !first => Wanted::Earlier(Cond::Changed),
-            "unchanged" if !first => Wanted::Earlier(Cond::Unchanged),
-            "increased" if !first => Wanted::Earlier(Cond::Increased),
-            "decreased" if !first => Wanted::Earlier(Cond::Decreased),
-            "delta" if !first => Wanted::Delta(value()?),
-            _ => bail!(
-                "{name} is not a condition for {}",
-                if first { "scan_start" } else { "scan_filter" }
-            ),
-        })
+/// Reads the condition in `args`.
+fn condition(args: &Json, stage: Stage) -> anyhow::Result<Condition<'_>> {
+    let first = stage == Stage::Start;
+    let name = text(args, "condition")?;
+    let number = |v: &Json| v.as_f64().or_else(|| v.as_str()?.parse().ok());
+    let tolerance = optional(args, "tolerance", "a number", number)?;
+    if tolerance.is_some() && name != "eq" {
+        bail!("`tolerance` only applies to eq");
     }
-
-    /// Returns the condition for values of `ty`.
-    fn cond(&self, ty: ValueType) -> mat::Result<Cond> {
-        Ok(match self {
-            Wanted::Eq(value, tolerance) => Cond::near(ty, value, *tolerance)?,
-            Wanted::Range(min, max) => Cond::Range {
-                min: ty.parse(min)?,
-                max: ty.parse(max)?,
-            },
-            Wanted::Ne(value) => Cond::Ne(ty.parse(value)?),
-            Wanted::Gt(value) => Cond::Gt(ty.parse(value)?),
-            Wanted::Lt(value) => Cond::Lt(ty.parse(value)?),
-            Wanted::Delta(value) => Cond::Delta(ty.parse_wrapping(value)?),
-            Wanted::Earlier(cond) => *cond,
-            Wanted::Unknown | Wanted::Fields(_) => {
-                return Err(Error::Invalid("this is no condition for a number".into()));
-            }
-        })
-    }
+    let value = || value_text(args, "value");
+    Ok(match name {
+        "eq" => Condition::Eq(value()?, tolerance),
+        "range" => Condition::Range(value_text(args, "min")?, value_text(args, "max")?),
+        "unknown" if first => Condition::Unknown,
+        "ne" if !first => Condition::Ne(value()?),
+        "gt" if !first => Condition::Gt(value()?),
+        "lt" if !first => Condition::Lt(value()?),
+        "changed" if !first => Condition::Changed,
+        "unchanged" if !first => Condition::Unchanged,
+        "increased" if !first => Condition::Increased,
+        "decreased" if !first => Condition::Decreased,
+        "delta" if !first => Condition::Delta(value()?),
+        _ => bail!(
+            "{name} is not a condition for {}",
+            if first { "scan_start" } else { "scan_filter" }
+        ),
+    })
 }
 
 /// Returns what `scan_start` is asked to look for.
@@ -608,16 +563,8 @@ fn query(args: &Json) -> anyhow::Result<Query> {
     }
     let ty: ScanType = optional_text(args, "type")?.unwrap_or("f32").parse()?;
     let case = case(args)?;
-    let wanted = Wanted::read(args, Stage::Start)?;
-    if let Wanted::Eq(value, _) = &wanted
-        && let Some(pattern) = ty.pattern(value, case)?
-    {
-        return Ok(Query::Bytes(pattern));
-    }
-    Ok(match wanted {
-        Wanted::Unknown => ty.unknown()?,
-        wanted => ty.numbers(|ty| wanted.cond(ty))?,
-    })
+    let wanted = condition(args, Stage::Start)?;
+    Ok(wanted.query(&ty, case)?)
 }
 
 /// Returns the `fields` argument, which stands in for a condition.

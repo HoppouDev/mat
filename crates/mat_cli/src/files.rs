@@ -34,28 +34,6 @@ pub(crate) fn is_device(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| !m.is_file())
 }
 
-/// Opens the file at `path` for reading and writing, and creates it if there is none, readable only by the user.
-pub(crate) fn open_private(path: &Path) -> anyhow::Result<File> {
-    let mut opts = OpenOptions::new();
-    opts.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    let opening = || format!("opening {}", path.display());
-    let file = opts.open(path).with_context(opening)?;
-    // A file that was already there keeps its permissions unless they are taken away.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = file.metadata().with_context(opening)?.permissions().mode();
-        if mode & 0o077 != 0 {
-            let private = std::fs::Permissions::from_mode(mode & 0o700);
-            let taken = file.set_permissions(private);
-            taken.with_context(|| format!("making {} private", path.display()))?;
-        }
-    }
-    Ok(file)
-}
-
 /// Returns the file a link at `path` leads to, or `path` itself when it is no link or leads nowhere.
 fn follow_link(path: &Path) -> PathBuf {
     let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
@@ -142,10 +120,10 @@ mod tests {
         let mode = |file: File| file.metadata().unwrap().permissions().mode() & 0o777;
         let created = mode(create(&path, Readers::User).unwrap());
         std::fs::remove_file(&path).unwrap();
-        let session = mode(open_private(&path).unwrap());
+        let session = mode(mat::open_private(&path).unwrap());
         // One that others could read before is closed to them.
         std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644)).unwrap();
-        let taken = mode(open_private(&path).unwrap());
+        let taken = mode(mat::open_private(&path).unwrap());
         std::fs::remove_file(&path).unwrap();
         assert_eq!([created, session, taken], [0o600; 3]);
     }

@@ -7,8 +7,8 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 use mat::{
-    Against, Case, Cond, Encoding, Error, Expr, Fields, Kind, ParseError, Pattern, Pid, Query,
-    Resolve, ScanType, Scope, Test, ValueType, Width, parse_number,
+    Against, Case, Condition, Encoding, Expr, Fields, ParseError, Pattern, Pid, Query, Resolve,
+    ScanType, Scope, ValueType, Width, parse_number,
 };
 
 /// The default session file.
@@ -245,18 +245,17 @@ impl ScanCmd {
     pub(crate) fn query(&self) -> anyhow::Result<Query> {
         let is_eq = matches!(self.cond, Some(ScanCond::Eq { .. }));
         self.value.check(is_eq)?;
-        let ty = &self.r#type;
-        Ok(match (&self.cond, &self.value.fields) {
-            (None, Some(fields)) => Query::Fields(fields.clone()),
-            (Some(ScanCond::Eq { value }), None) => match ty.pattern(value, self.value.case())? {
-                Some(pattern) => Query::Bytes(pattern),
-                None => ty.numbers(|ty| Cond::near(ty, value, self.value.tolerance))?,
+        let cond = match (&self.cond, &self.value.fields) {
+            (None, Some(fields)) => Condition::Fields(fields.clone()),
+            (Some(cond), None) => match cond {
+                ScanCond::Eq { value } => Condition::Eq(value.into(), self.value.tolerance),
+                ScanCond::Range { min, max } => Condition::Range(min.into(), max.into()),
+                ScanCond::Unknown => Condition::Unknown,
             },
-            (Some(ScanCond::Range { min, max }), None) => ty.numbers(|ty| range(ty, min, max))?,
-            (Some(ScanCond::Unknown), None) => ty.unknown()?,
             (None, None) => bail!("a scan needs eq, range, unknown or --fields"),
             (Some(_), Some(_)) => bail!("--fields can't be combined with another condition"),
-        })
+        };
+        Ok(cond.query(&self.r#type, self.value.case())?)
     }
 }
 
@@ -278,18 +277,20 @@ pub(crate) struct FilterCmd {
 }
 
 impl FilterCmd {
-    /// Fails for arguments that would be ignored.
-    pub(crate) fn check(&self) -> anyhow::Result<()> {
+    /// Returns what the arguments ask for, and fails for those that would be ignored.
+    pub(crate) fn condition(&self) -> anyhow::Result<Condition<'_>> {
         self.value
             .check(matches!(self.cond, Some(FilterCond::Eq { .. })))?;
-        if self.first && !self.cond.as_ref().is_some_and(FilterCond::compares) {
-            bail!("--first only applies to changed, unchanged, increased, decreased and delta");
-        }
-        match (&self.cond, &self.value.fields) {
+        let cond = match (&self.cond, &self.value.fields) {
+            (Some(cond), None) => cond.condition(self.value.tolerance),
+            (None, Some(fields)) => Condition::Fields(fields.clone()),
             (None, None) => bail!("a filter needs a condition or --fields"),
             (Some(_), Some(_)) => bail!("--fields can't be combined with another condition"),
-            _ => Ok(()),
+        };
+        if self.first && !cond.compares() {
+            bail!("--first only applies to changed, unchanged, increased, decreased and delta");
         }
+        Ok(cond)
     }
 
     /// Returns which earlier value the condition compares with.
@@ -298,29 +299,6 @@ impl FilterCmd {
             Against::First
         } else {
             Against::Last
-        }
-    }
-
-    /// Builds the test for candidates of `kind`.
-    pub(crate) fn test(&self, kind: Kind) -> mat::Result<Test> {
-        let Some(cond) = &self.cond else {
-            let fields = self.value.fields.clone();
-            let none = || Error::Invalid("a filter needs a condition".into());
-            return fields.map(Test::Fields).ok_or_else(none);
-        };
-        match (kind, cond) {
-            (Kind::Number(ty), _) => Ok(Test::Number(cond.to_cond(ty, self.value.tolerance)?)),
-            (Kind::Bytes(_), FilterCond::Changed) => Ok(Test::Number(Cond::Changed)),
-            (Kind::Bytes(_), FilterCond::Unchanged) => Ok(Test::Number(Cond::Unchanged)),
-            (Kind::Bytes(_), FilterCond::Eq { value }) => {
-                let pattern = self.r#type.pattern(value, self.value.case())?;
-                let wrong = || Error::Invalid(format!("the scan was not for {}", self.r#type));
-                pattern.map(Test::Bytes).ok_or_else(wrong)
-            }
-            _ => Err(Error::Invalid(
-                "text, bytes and fields can only be filtered with eq, changed, unchanged or --fields"
-                    .into(),
-            )),
         }
     }
 }
@@ -340,7 +318,8 @@ pub(crate) struct ValueArgs {
 }
 
 impl ValueArgs {
-    fn case(&self) -> Case {
+    /// Returns how letters are compared.
+    pub(crate) fn case(&self) -> Case {
         case(self.ignore_case)
     }
 
@@ -648,41 +627,21 @@ pub(crate) enum FilterCond {
 }
 
 impl FilterCond {
-    /// Returns whether the condition compares with an earlier value.
-    fn compares(&self) -> bool {
-        matches!(
-            self,
-            FilterCond::Changed
-                | FilterCond::Unchanged
-                | FilterCond::Increased
-                | FilterCond::Decreased
-                | FilterCond::Delta { .. }
-        )
+    /// Returns the condition with its values still as text.
+    fn condition(&self, tolerance: Option<f64>) -> Condition<'_> {
+        match self {
+            FilterCond::Eq { value } => Condition::Eq(value.into(), tolerance),
+            FilterCond::Range { min, max } => Condition::Range(min.into(), max.into()),
+            FilterCond::Ne { value } => Condition::Ne(value.into()),
+            FilterCond::Gt { value } => Condition::Gt(value.into()),
+            FilterCond::Lt { value } => Condition::Lt(value.into()),
+            FilterCond::Changed => Condition::Changed,
+            FilterCond::Unchanged => Condition::Unchanged,
+            FilterCond::Increased => Condition::Increased,
+            FilterCond::Decreased => Condition::Decreased,
+            FilterCond::Delta { delta } => Condition::Delta(delta.into()),
+        }
     }
-
-    /// Builds the condition for `ty`.
-    fn to_cond(&self, ty: ValueType, tolerance: Option<f64>) -> mat::Result<Cond> {
-        Ok(match self {
-            FilterCond::Eq { value } => Cond::near(ty, value, tolerance)?,
-            FilterCond::Range { min, max } => range(ty, min, max)?,
-            FilterCond::Ne { value } => Cond::Ne(ty.parse(value)?),
-            FilterCond::Gt { value } => Cond::Gt(ty.parse(value)?),
-            FilterCond::Lt { value } => Cond::Lt(ty.parse(value)?),
-            FilterCond::Changed => Cond::Changed,
-            FilterCond::Unchanged => Cond::Unchanged,
-            FilterCond::Increased => Cond::Increased,
-            FilterCond::Decreased => Cond::Decreased,
-            FilterCond::Delta { delta } => Cond::Delta(ty.parse_wrapping(delta)?),
-        })
-    }
-}
-
-/// Builds the condition for a value of `ty` from `min` to `max`.
-fn range(ty: ValueType, min: &str, max: &str) -> mat::Result<Cond> {
-    Ok(Cond::Range {
-        min: ty.parse(min)?,
-        max: ty.parse(max)?,
-    })
 }
 
 /// Returns how letters are compared.
@@ -717,6 +676,7 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
     use mat::Value;
+    use mat::{Kind, Test};
 
     #[test]
     fn command_line_definition_is_valid() {
@@ -799,8 +759,7 @@ mod tests {
         let Cmd::Filter(a) = Cli::try_parse_from(args)?.cmd else {
             panic!("not a filter");
         };
-        a.check()?;
-        Ok(a.test(kind)?)
+        Ok(a.condition()?.test(kind, &a.r#type, a.value.case())?)
     }
 
     fn scan(args: &[&str]) -> anyhow::Result<Query> {
