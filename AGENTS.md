@@ -18,8 +18,9 @@ Code built only for Windows (`cfg(windows)`) follows the [Windows hard rules](#h
    Never open `/proc/<pid>/mem` for writing anywhere but `patch_bytes`, which opens it write-only and closes it before returning.
    `mat_cli` writes only in its `write` subcommand, which writes one value the user named through `Process::write_bytes`, and in its `patch` subcommand, which replaces bytes the user named through `Patch`.
    `mat_mcp` writes only in its `write_value` and `patch_memory` tools, which do the same with what the client named.
+   `mat_c` writes only in its functions `mat_write` and `mat_patch`, which do the same with what the C program passed.
    `Patch` goes through `patch_bytes`, after checking that the target holds the old bytes.
-   Do not add any other subcommand, tool, flag, or code path in the CLI or the server that modifies a target process, because some programs react badly to being modified.
+   Do not add any other subcommand, tool, flag, or code path in the CLI, the server or the C interface that modifies a target process, because some programs react badly to being modified.
 2. **No ptrace, no debugging.**
    `mat` never attaches to, stops, or traces a process.
    Never call `ptrace` (`PTRACE_ATTACH`, `PTRACE_SEIZE`, `PTRACE_INTERRUPT`, `PTRACE_POKE*`, or any other request), never send `SIGSTOP`/`SIGTRAP` to a target, and never add a dependency that does, such as a debugger, breakpoint, or code-injection crate.
@@ -51,8 +52,9 @@ If a task cannot be done within them, stop and say so instead of working around 
    This check is mandatory because `WriteProcessMemory` silently makes read-only pages writable itself, which would change page protections in the target.
    Never call `VirtualProtectEx`, `VirtualAllocEx`, `MapViewOfFile2`/`NtMapViewOfSection` into the target, `CreateRemoteThread`, `QueueUserAPC`, `SetWindowsHookEx`, or anything else that changes protections, maps memory, or runs code in the target.
    `mat_cli` writes only in its `write` subcommand, and `mat_mcp` only in its `write_value` tool, which each write one value the user or the client named through `Process::write_bytes`.
-   `mat patch` and `patch_memory` always fail on Windows, because `Process::patch_bytes` is not supported there.
-   Do not add any other subcommand, tool, flag, or code path in the CLI or the server that modifies a target process, because some programs react badly to being modified.
+   `mat_c` writes only in its function `mat_write`, which writes the bytes the C program passed the same way.
+   `mat patch`, `patch_memory` and `mat_patch` always fail on Windows, because `Process::patch_bytes` is not supported there.
+   Do not add any other subcommand, tool, flag, or code path in the CLI, the server or the C interface that modifies a target process, because some programs react badly to being modified.
 2. **Minimal process handles.**
    Open the target with `OpenProcess` using only `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ` for reading.
    A write may additionally request `PROCESS_VM_WRITE | PROCESS_VM_OPERATION`, only inside `Process::write_bytes`, and the handle is closed before `write_bytes` returns.
@@ -84,11 +86,12 @@ If you are unsure whether a change violates a rule, treat it as a violation.
 ## Layout
 
 `mat` is a Linux and Windows tool that inspects another process's memory without attaching to it.
-It is a Cargo workspace with three crates, each with its own notes:
+It is a Cargo workspace with four crates, each with its own notes:
 
 - [`crates/mat`](crates/mat/AGENTS.md): the library, with all process reading and writing, dumps and scan sessions.
 - [`crates/mat_cli`](crates/mat_cli/AGENTS.md): the `mat` binary, with arguments, output, and the `write` and `patch` subcommands.
 - [`crates/mat_mcp`](crates/mat_mcp/AGENTS.md): the `mat-mcp` binary, an MCP server over stdio, with the `write_value` and `patch_memory` tools.
+- [`crates/mat_c`](crates/mat_c/AGENTS.md): the C interface of the library, as a shared and a static library with a header.
 
 [README.md](README.md) is the user guide, kept in step with the commands, and `CHANGELOG.md` is generated from the commit messages, so nobody edits it by hand.
 
