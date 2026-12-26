@@ -5,6 +5,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::expr::MAX_DEPTH;
 use crate::pieces::{Piece, on_all_cores};
 use crate::progress::tick;
 use crate::search::{plan, search_pieces, size_of_all};
@@ -38,7 +39,7 @@ pub struct ChainSearch<'a> {
     pub target: Addr,
     /// Other runs of the program the chains must hold in.
     pub also: Vec<Also<'a>>,
-    /// The most pointers to follow.
+    /// The most pointers to follow, of which more than 499 count as that many, since no address can be longer.
     pub depth: usize,
     /// The largest offset after each pointer.
     pub max_offset: u64,
@@ -117,6 +118,7 @@ impl<'a> ChainSearch<'a> {
     }
 
     fn run_into(&self, mem: &impl Memory, chains: &mut Vec<Expr>) -> Result<()> {
+        let depth = self.depth.min(MAX_DEPTH);
         let map = mem.map()?;
         let roots = Roots::of(mem, &map)?;
         let with_map = (self.also.iter()).map(|other| Ok((other, Map::of(&other.mem)?)));
@@ -129,14 +131,14 @@ impl<'a> ChainSearch<'a> {
         let everywhere = plan(mem, &regions, size, false)?;
         let images = plan(mem, &images, size, false)?;
         if let Some(p) = self.progress {
-            let passes = self.depth.saturating_sub(1) as u64;
+            let passes = depth.saturating_sub(1) as u64;
             let before = size_of_all(&everywhere).saturating_mul(passes);
             p.start(before.saturating_add(size_of_all(&images)));
         }
         let mut graph = Graph::new(self.target);
         let mut frontier = vec![0];
         let found = AtomicUsize::new(0);
-        for level in 1..=self.depth {
+        for level in 1..=depth {
             if frontier.is_empty() {
                 break;
             }
@@ -144,7 +146,7 @@ impl<'a> ChainSearch<'a> {
             let mut keys: Vec<(Addr, usize)> =
                 (frontier.iter().map(|&n| (graph.nodes[n].addr, n))).collect();
             keys.sort_unstable();
-            let is_last = level == self.depth;
+            let is_last = level == depth;
             let search = Level {
                 keys: &keys,
                 statics: is_last.then_some(&roots),
@@ -581,6 +583,25 @@ mod tests {
             "[[app+0x1008]+0x18]+0x0",
         ];
         assert_eq!(texts(near(0x10_0800).run(&mem)), all);
+    }
+
+    #[test]
+    fn chains_are_no_longer_than_an_address_can_be_written() {
+        // Each slot of the heap points at the next one, so there is one chain of each length.
+        let slots = 510u64;
+        let heap = |i: u64| 0x10_0000 + i * 8;
+        let mut pointers: Vec<(u64, u64)> = (0..slots).map(|i| (heap(i), heap(i + 1))).collect();
+        pointers.push((0x2_1000, heap(0)));
+        let mem = program(0x2_0000, 0x10_0000, Width::W64, &pointers);
+        let search = |target| ChainSearch {
+            max_offset: 0,
+            depth: usize::MAX,
+            ..ChainSearch::new(Addr::new(target))
+        };
+        let longest = texts(search(heap(MAX_DEPTH as u64 - 1)).run(&mem));
+        assert_eq!(longest.len(), 1);
+        assert!(Expr::parse(&longest[0]).is_ok(), "{}", longest[0]);
+        assert!(texts(search(heap(MAX_DEPTH as u64)).run(&mem)).is_empty());
     }
 
     #[test]

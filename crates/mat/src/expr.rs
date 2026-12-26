@@ -15,6 +15,9 @@ use crate::{Addr, Error, Map, Memory, ParseError, Result};
 /// The most `[`, `+` and `-` one expression may have.
 // Parsing and evaluating recurse for each, and this many use a small part of a thread's 2 MiB stack.
 const MAX_STEPS: usize = 1000;
+/// The most pointers of a chain that can still be written as an expression.
+// Each takes a `[` and a `+`, and a start inside a module one more `+`.
+pub(crate) const MAX_DEPTH: usize = (MAX_STEPS - 1) / 2;
 
 /// An address, possibly reached through pointers and module bases.
 #[derive(Clone, Debug, PartialEq, Eq)]
