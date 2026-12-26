@@ -303,6 +303,8 @@ cargo test --workspace --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo deny check
 sh scripts/check-punctuation.sh
+sh scripts/header.sh --check
+sh scripts/test-bindings.sh
 ```
 
 The workspace `Cargo.toml` turns on every lint this guide names that is off by default.

@@ -5,7 +5,7 @@ It finds values, follows pointer chains and turns them into module-relative addr
 Everything that reads works on a running process and on a saved dump of one.
 Mat supports Linux and Windows, including Windows programs under Wine.
 
-Only `mat write`, `mat patch` and two tools of the [MCP server](#mcp-server) modify a target, which is never stopped.
+Only `mat write`, `mat patch`, two tools of the [MCP server](#mcp-server) and two functions of the [C interface](#from-c-and-other-languages) modify a target, which is never stopped.
 `write` only goes to memory the target already has mapped writable, while `patch` also replaces bytes in read-only memory, such as code.
 
 > [!CAUTION]
@@ -269,6 +269,41 @@ It checks all the old bytes before it changes any and can be undone.
 The kernel gives the target its own copy of each page written, so the module's file stays untouched, and shared mappings are refused.
 The target keeps running meanwhile, so patch whole instructions.
 `mat patch app module.dll+0x5678 "74 05" "90 90"` does the same from the command line, and swapping the two undoes it.
+
+### From C and other languages
+
+`crates/mat_c` has the whole library behind a C interface, as a shared and a static library with the header [`mat.h`](crates/mat_c/include/mat.h):
+
+```bash
+cargo build --release -p mat_c
+cc -Icrates/mat_c/include crates/mat_c/examples/value.c target/release/libmat_c.so -o value
+```
+
+```c
+#include "mat.h"
+
+MatTarget *app = NULL;
+uint64_t at = 0;
+int32_t health = 500;
+if (mat_find_process("app", &app) != MAT_OK
+    || mat_resolve(app, "[module.dll+0x1234]+0x10", &at) != MAT_OK
+    || mat_write(app, at, &health, sizeof health) != MAT_OK) {
+    fprintf(stderr, "%s\n", mat_last_error());
+}
+mat_target_free(app);
+```
+
+- A function that can fail returns `MAT_OK` or an error, and `mat_last_error()` says what went wrong.
+- What a function gives out is freed with the function of its name that ends in `_free`.
+- Null, or a struct of zeros, stands for the defaults of every option.
+- The functions have no macros or inline code, so other languages can load the shared library, as [`scan.py`](crates/mat_c/examples/scan.py) does from Python.
+- They may change between versions until 1.0, and `mat_version()` tells which one is loaded.
+
+| Platform | Shared library | Static library, and what else to link |
+| --- | --- | --- |
+| Linux | `libmat_c.so` | `libmat_c.a`, `-lpthread -ldl -lm` |
+| Windows with MinGW | `mat_c.dll`, `libmat_c.dll.a` | `libmat_c.a`, `-lws2_32 -luserenv -lntdll -lbcrypt` |
+| Windows with MSVC | `mat_c.dll`, `mat_c.dll.lib` | `mat_c.lib`, and what `cargo rustc -p mat_c --lib --crate-type staticlib -- --print native-static-libs` lists |
 
 ### From a GUI
 
